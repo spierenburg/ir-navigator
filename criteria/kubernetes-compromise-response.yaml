@@ -23,6 +23,7 @@ scenarios:
     discriminator: "The control plane is the kube-apiserver and the credential is a Kubernetes JWT, not a cloud key. There is no call that revokes an issued token: a token bound to a Pod stops working when the Pod is deleted, one bound to a Secret when the Secret is deleted, and all tokens of a ServiceAccount only when the ServiceAccount is deleted and recreated so its UID changes. Against cloud-incident-response: a cloud IAM identity mapped into the cluster is revoked in the cloud; this reading is the in-cluster service account itself."
     attack: ["T1528", "T1552.007"]
     window: "14d back from the first anomalous request by the identity"
+    contradicted_by: ["ransom note", "files encrypted", "privileged", "cluster-admin"]
   - id: "2"
     status: "active"
     source: "docs/kubernetes-compromise-scope.md@2026-11-07; kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz; microsoft.github.io/Threat-Matrix-for-Kubernetes (Exposed sensitive interfaces)"
@@ -33,6 +34,7 @@ scenarios:
     discriminator: "The kubelet's default authorisation mode is AlwaysAllow and anonymous auth is on unless started with --anonymous-auth=false, so a reachable kubelet is command execution on every container on that node. Kubelet-side activity does not produce a kube-apiserver audit event, so the audit log cannot rule this reading out; read the kubelet's own flags and node logs. Exposure is the entry, not the impact: it routes to the identity and execution stages once something authenticates."
     attack: ["T1133", "T1190"]
     window: null
+    contradicted_by: ["ransom note", "files encrypted"]
   - id: "3"
     status: "active"
     source: "docs/kubernetes-compromise-scope.md@2026-11-07; invictus-ir.com/news/incident-response-in-kubernetes-eks (2026-05-12); docs.aws.amazon.com/eks/latest/best-practices/incident-response-and-forensics"
@@ -43,6 +45,7 @@ scenarios:
     discriminator: "Two identities to scope, not one: the pod's own service account, and the node's cloud identity if the pod reached the metadata service (that part hands off to cloud-incident-response). The application exploit that got code into the pod belongs to edge-exploitation-response; this reading starts once code is running in the container. The API server audit log does not see in-container processes, so execution is confirmed from Falco or the node, not from audit events."
     attack: ["T1610", "T1609", "T1552.005"]
     window: null
+    contradicted_by: ["ransom note", "files encrypted", "cluster-admin"]
   - id: "4"
     status: "active"
     source: "docs/kubernetes-compromise-scope.md@2026-11-07; kubernetesforensics.com/en/blog/kubernetes-incident-response-audit-logs; nhimg.org/kubernetes-cluster-compromise-playbook (2026-10-27)"
@@ -53,6 +56,7 @@ scenarios:
     discriminator: "Patched or deleted is not clean. A node that ran a privileged or host-mounting pod is rebuilt from a clean image, not cleaned, because the kubelet credential and every secret mounted on it are exposed. If cluster-admin, etcd or the service account signing key was reached, the cluster CA and signing keys are rotated or the cluster is rebuilt from infrastructure as code; rotating secrets alone leaves the attacker able to mint identities. get on nodes/proxy is not read-only: it authorises exec on any container on the node."
     attack: ["T1098.006", "T1611", "T1552.007"]
     window: null
+    contradicted_by: ["single namespace", "ransom note"]
   - id: "5"
     status: "active"
     source: "docs/kubernetes-compromise-scope.md@2026-11-07; CTI artex-backdoored-docker-image-root (2026-11-05); microsoft.github.io/Threat-Matrix-for-Kubernetes (Compromised image in registry)"
@@ -63,6 +67,7 @@ scenarios:
     discriminator: "Every pod on the image is compromised and every secret mounted into those pods is rotated, whether or not abuse is proven. Where the image came from and who published it is supply-chain-response; this reading owns the running pods and their mounted secrets. A re-pull does not remove an implant written to a mounted volume, and a one-click updater that pulls the same tag reinstates it."
     attack: ["T1525", "T1610"]
     window: null
+    contradicted_by: ["ransom note", "cluster-admin"]
   - id: "6"
     status: "active"
     source: "docs/kubernetes-compromise-scope.md@2026-11-07; Microsoft Security Blog 2026-10-21 (Storm-0940 / ARTEX); CrowdStrike 2026-10-29 (VAPOR PANDA / ARTEX); own notes 4afc65a6, 7727111e"
@@ -73,6 +78,7 @@ scenarios:
     discriminator: "The intrusion moves at machine speed across several paths simultaneously, so a single-host, one-finding-at-a-time containment loses the race: contain at the widest confident boundary on the first confirmed finding rather than chasing each path. ARTEX is a workflow over ordinary technique, so the per-stage criteria here still apply; what changes is the tempo and the need to correlate parallel findings into one intrusion by their shared tool markers. Using an agentic framework is not itself attribution."
     attack: ["T1588.007", "T1078", "T1110.003"]
     window: "from the first authentication anomaly; these campaigns compress to hours"
+    contradicted_by: ["ransom note", "single host"]
 criteria:
   - id: "kubernetes-compromise-response/proposed/an-audit-policy-is-configured-or-there-is-no-record-to-investigate-from"
     status: "active"

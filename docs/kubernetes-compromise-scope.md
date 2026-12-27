@@ -22,7 +22,8 @@ Four signals name the same gap:
   and identity-breach-response scenario 6. Neither discriminator mentions a
   pod, a binding or a kubelet. That is no reading, not a weak one.
 - **Own material.** Own cluster tooling and detection notes exist (`3a972b90`,
-  Falco exec detection). None of it is written down as response criteria. `provenance.jsonl` holds no `ir_log`
+  Falco exec detection). None of it
+  is written down as response criteria. `provenance.jsonl` holds no `ir_log`
   decision about a cluster; its Kubernetes mentions are image SBOM scans in
   supply-chain cases.
 - **CTI.** Three ARTEX reports in three weeks (Microsoft 2026-10-21,
@@ -144,8 +145,5 @@ current page.
 - `eval/cases.ts`: six cases in an analyst's words; `test/load.test.ts`
   playbook count 8 → 9.
 - `IRNAV_EMBED_URL=… bun run build:index`; the index is hash-guarded.
-- `IRNAV_DETECTIONS_URL=… IRNAV_DETECTIONS_AUTH=… bun run build:coverage` has
-  not been run for this playbook: `index/coverage.json` dates from 2026-10-25
-  and lacks the 13 technique ids only this playbook uses, and `ir_hunt` serves
-  an unseen id as unknown.
+- `IRNAV_DETECTIONS_URL=… IRNAV_DETECTIONS_AUTH=… bun run build:coverage`; the rebuild added 17 ids the snapshot had not seen, 13 from this playbook and 4 of drift from other playbooks since the last snapshot; `ir_hunt` serves an unseen id as unknown.
 - `bun run eval --write-baseline` once the new cases pass at recall@2.

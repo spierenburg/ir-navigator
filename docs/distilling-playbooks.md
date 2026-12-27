@@ -83,15 +83,16 @@ check it. Two ways in:
 - **Hand-edit the playbook YAML** with `status: draft`. Equivalent, and
   simpler when several criteria come from one source.
 
-The source string is the provenance. Of the corpus today, 392 criteria carry
-`landing-page@2026-10-10` (the original fork) and 42 carry a report, case or
+The source string is the provenance. As of 2026-12-27, 392 criteria carry
+`landing-page@2026-10-10` (the original fork) and 59 carry a report, case or
 runbook reference. That second number is the distilled part of the corpus.
 
 ## 5. Review and promote
 
 `bun run review` lists every draft with every field it would serve and a
-`sha256` of its bytes; `--promote <file> --sha256 <hex>` takes that whole
-digest and refuses if the file has changed since the listing it came from.
+`sha256` of its bytes; `--promote <file> --sha256 <hex>` and
+`--reject <file> --sha256 <hex>` take that whole digest and refuse if the
+file has changed since the listing it came from.
 It also refuses anything that would not be served exactly as listed (stage,
 platform, id, field types, round-trip). Flip a scenario from `draft`
 to `active` by hand in the YAML when its criteria are in. Then

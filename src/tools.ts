@@ -2,7 +2,7 @@ import { type CoverageView, coverageFor, TECHNIQUE_ID } from "./coverage/snapsho
 import { writeDraft } from "./inbox.ts";
 import { usableQueryVector, type VectorIndex } from "./index/load.ts";
 import { appendProvenance } from "./provenance.ts";
-import { polarTokens, rank, tokens } from "./rank.ts";
+import { phraseMatcher, polarConflicts, polarTokens, rank, tokens } from "./rank.ts";
 import { redactText } from "./redact.ts";
 import { CASE_ID, MAX_CALL_TEXT_UNITS, MAX_TEXT_CHARS, TOOL_SCHEMAS } from "./schemas.ts";
 import { type Corpus, CRITERION_OUTCOMES, ROUTINGS, type Scenario } from "./types.ts";
@@ -141,6 +141,17 @@ function assertPlatform(ctx: Ctx, pb: string | null, platform: unknown): string 
     throw new Error(`unknown platform: ${clip(p)} — known: ${[...new Set(known)].join(", ")}`);
   }
   return p;
+}
+
+// Promote (review.ts assertPlaced) checks both directions over active criteria,
+// first wins: ord -> name and name -> ord. A name is copied only when both agree,
+// so a name the playbook also serves at an earlier ord is left for the reviewer.
+// The corpus is as of server start; promote re-checks against the file on disk.
+function servedStageName(ctx: Ctx, pb: string, ord: number): string | undefined {
+  const served = ctx.corpus.criteria.filter((c) => c.playbook === pb && c.status === "active");
+  const name = served.find((c) => c.stage_ord === ord)?.stage;
+  if (name === undefined) return undefined;
+  return served.find((c) => c.stage === name)?.stage_ord === ord ? name : undefined;
 }
 
 type StageEntry = { stage_ord: number; stage: string; hunt_count: number; platforms: string[] };
@@ -586,16 +597,27 @@ async function route(name: string, args: Record<string, unknown>, ctx: Ctx): Pro
     case "ir_classify": {
       const evidence = requireEvidence(args);
       const qv = usableQueryVector(await ctx.embed(evidence), ctx.index);
+      const queryTokens = polarTokens(evidence);
+      const asserted = new Set(queryTokens);
+      const authoredHits = phraseMatcher(evidence);
+      const textFor = (s: { name: string; indicators: string }) => `${s.name}. ${s.indicators}`;
+      // Polarity conflicts are read from the name only. Indicator prose negates to explain
+      // ("no MFA prompt means MFA was not required"), not to deny; a name like "Data Theft
+      // Without Encryption" is a claim. Both sources are flags, not score (see rank()).
       const ranked = rank({
         // Ranked under the key: rank breaks ties by id, and the index stores scenario vectors under it.
         items: ctx.corpus.scenarios.map((s) => ({ ...s, id: scenarioKey(s.playbook, s.id) })),
         // Evidence and indicators are prose that says what is absent. ir_search keeps tokens():
         // its item text includes query code, where "not" is an operator.
-        queryTokens: polarTokens(evidence),
+        queryTokens,
         queryVector: qv,
         vectorFor: (s) => vecFor(s.id),
-        textFor: (s) => `${s.name}. ${s.indicators}`,
+        textFor,
         tokenize: polarTokens,
+        contradictions: (s) => [
+          ...polarConflicts(asserted, polarTokens(s.name)),
+          ...authoredHits(s.contradicted_by),
+        ],
       });
       // SPEC: "throws below 2". Enforced here, not left to the corpus happening
       // to be large enough — the single invariant the design exists for.
@@ -616,6 +638,7 @@ async function route(name: string, args: Record<string, unknown>, ctx: Ctx): Pro
           name: c.name,
           score: c.score,
           matched_indicators: c.matched,
+          contradicted_by: c.contradicted,
           indicators: c.indicators,
           discriminator: c.discriminator,
         })),
@@ -627,6 +650,8 @@ async function route(name: string, args: Record<string, unknown>, ctx: Ctx): Pro
         },
         note:
           "Ranked readings, not a verdict. Read each discriminator and decide what evidence would rule it out. " +
+          "contradicted_by lists words in the evidence that may rule a reading out; it does not move the rank, so " +
+          "check it on the top readings before trusting their order. " +
           "Playbooks under coverage.no_scenarios contribute no branches — absence there is missing content, not exclusion.",
       };
     }
@@ -757,14 +782,18 @@ async function route(name: string, args: Record<string, unknown>, ctx: Ctx): Pro
           "title, why and source are all required — a criterion without provenance cannot be reviewed",
         );
       }
+      const stageOrd = optionalStageOrd(args);
       const path = await writeDraft(
         {
           playbook: pb,
           title,
           why,
           source,
-          platform: args.platform === undefined ? undefined : String(args.platform),
-          stage_ord: optionalStageOrd(args) ?? undefined,
+          // Omitted stays the reviewer-assigns default; a named platform must be the
+          // playbook's own, or promote rejects the draft after the context is gone.
+          platform: assertPlatform(ctx, pb, args.platform) ?? undefined,
+          stage_ord: stageOrd ?? undefined,
+          stage: stageOrd === null ? undefined : servedStageName(ctx, pb, stageOrd),
           query: args.query === undefined ? undefined : String(args.query),
         },
         ctx.inboxDir,

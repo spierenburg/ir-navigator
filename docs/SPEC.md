@@ -127,9 +127,8 @@ author's call ("fork into own criteria schema"):
      gates `bun test` as a ratchet against `eval/baseline.json`; the hybrid
      arm needs the embedding host and runs by hand. First measured 2026-10-25
      on 32 cases (exact 0.84 / 0.94 / 1.00 / 0.91, hybrid 0.97 / 0.97 / 1.00 /
-     0.98). The baseline at 40 cases, after the eight edge cases were added
-     (the committed one is now 46 cases, with the six Kubernetes cases: exact
-     0.80 / 0.91 / 0.98 / 0.88, hybrid 0.85 / 0.96 / 1.00 / 0.91):
+     0.98). The baseline at 40 cases, after the eight edge cases were
+     added (the current one is in `eval/baseline.json`, 52 cases on 2026-12-27):
      | arm | top-1 | recall@2 | recall@8 | MRR |
      |---|---|---|---|---|
      | exact | 0.80 | 0.90 | 0.975 | 0.87 |
@@ -174,9 +173,9 @@ author's call ("fork into own criteria schema"):
       only when flipped to `active`. BEC and device-code carry eleven drafts;
       the edge playbook's five went active with its nine criteria.
     - *Sources are the provenance.* 392 criteria carry
-      `landing-page@2026-10-10`; 42 carry a report, advisory, case id or
-      runbook reference. The corpus is 9 playbooks, 434 criteria, 43 served
-      scenarios, 56 steps, 187 actions. The edge playbook has no steps or
+      `landing-page@2026-10-10`; 59 carry a report, advisory, case id or
+      runbook reference. As of 2026-12-27 the corpus is 9 playbooks, 451
+      criteria, 44 served scenarios, 56 steps, 187 actions. The edge playbook has no steps or
       actions yet.
     - *Eval cases are written from the gap cases.* The cases that showed the
       gap became the first eval cases for the playbook (eight of the 40).
@@ -355,7 +354,7 @@ given, must be an integer. The draft path is returned; no read tool returns
 the draft itself.
 
 **What review guarantees.** The human gate only works if the reviewer sees
-what will be served, so the listing and `--promote` hold these invariants:
+what will be served, so the listing, `--promote` and `--reject` hold these invariants:
 
 - *Every served field is listed* — id, title, platform, stage, `tested`,
   `supersedes`, `attack`, and the free text (`source`, `why`, `how`, `fp`,
@@ -373,18 +372,29 @@ what will be served, so the listing and `--promote` hold these invariants:
   a 6-space continuation indent, counting each non-ASCII code point as two
   columns so the terminal never wraps a second time. Piped output (a pager)
   wraps at 40 columns; the floor is 20.
-- *Promotion is of bytes, not of a path* (2026-10-31). The listing prints a
+- *A decision is on bytes, not on a path* (2026-10-31). The listing prints a
   sha256 of each draft's bytes as read, and `--promote <file> --sha256 <hex>`
-  is refused unless the bytes read now still hash to it, once the draft is
-  read and parsed (its playbook slug included) and before the criterion's
-  fields and the playbook file are checked. A draft
-  rewritten between the listing and the promote, with the same id, platform
-  and stage and another query, cannot be promoted on the reviewer's approval
-  of the old one. The whole digest is required, in either case: a prefix would
-  let the client that writes both drafts search a collision (about 2^(2n)
-  hashes for n hex digits, minutes at 16). The digest line is never wrapped.
-  Before the draft is deleted it is read again and must still hash to the
-  approved digest, so a rewrite in place after promotion is left for review.
+  and `--reject <file> --sha256 <hex>` are refused unless the bytes read now
+  still hash to it, once the draft is read and parsed (its playbook slug
+  included; for reject, after the inbox-membership and `.yaml` checks on the
+  path) and before any field is checked against the playbook, any record is
+  written or anything is deleted. A draft rewritten between the listing and
+  the decision, with the same id, platform and stage and another query,
+  cannot be promoted on the reviewer's approval of the old one, and a
+  rejection record never names a title or source the reviewer did not see;
+  the record carries the digest, so two drafts with one title stay apart.
+  The whole digest is required, never a prefix: a prefix would let the
+  client that writes both drafts search a collision (about 2^(2n) hashes for
+  n hex digits, minutes at 16). The digest line is never wrapped. Before the
+  draft is deleted it is read again and must still hash to the approved
+  digest, so a rewrite in place after the decision is left for review. The
+  CLI takes `--sha256` and, for reject, `--inbox` in either order, refuses
+  any other flag or a flag where a value should be, and treats a bare or
+  mistyped command as a usage error rather than printing the listing; the
+  listing itself takes `--inbox` so the digest for a draft in another inbox
+  is printed; a named inbox must exist, since a typo must not read as
+  nothing to review (only the default inbox, never created yet, reads as
+  empty).
 - *Promotion re-checks what the listing showed.* `--promote` refuses a draft
   unless: the playbook is a slug; the id matches
   `^[a-z0-9]+([a-z0-9._/-]*[a-z0-9])?$`; text fields are strings (`how`, `fp`,
@@ -437,8 +447,10 @@ don't trust blind," and the tool must not launder that into executability.
 at the time: Defender XDR / Sentinel, CrowdStrike Falcon, SentinelOne,
 Velociraptor, Splunk, Elastic / Wazuh. As built, each playbook lists its own:
 ransomware adds `Linux / ESXi`, cloud-incident-response uses `AWS`, `Azure`
-and `GCP` only, and the edge playbook (delta 10) adds `Edge appliance logs`
-and `Web server logs`. `promote` refuses a platform the playbook does not
+and `GCP` only, the edge playbook (delta 10) adds `Edge appliance logs`
+and `Web server logs`, kubernetes-compromise adds `Kubernetes audit logs`,
+`Falco` and `kubectl`, and supply-chain adds `GitHub audit log` and
+`Web page scripts`. `promote` refuses a platform the playbook does not
 list.
 
 Two findings that constrain the build:
@@ -518,7 +530,7 @@ Read tools serve `status: active` only. A draft cannot reach an analyst.
   readings to `ir_classify` and the eval cannot expect them.
 - **The targeted-intrusion playbook.** Scoped, not drafted.
 - **Steps and actions for the edge playbook.** Every other playbook has 4–9
-  steps and 18–33 actions; the edge playbook has none, so `ir_actions`
+  steps and 11–33 actions; the edge playbook has none, so `ir_actions`
   returns an empty list for it.
 - **Claude Code injection hook** and the `references/` skill layout.
 - **Any customer or incident data.** Local lab build on the author's own

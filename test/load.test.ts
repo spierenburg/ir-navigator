@@ -82,3 +82,50 @@ test("throws when the criteria directory is empty", async () => {
   await expect(loadCorpus(d)).rejects.toThrow(/no playbook/i);
   rmSync(d, { recursive: true, force: true });
 });
+
+test("contradicted_by defaults to empty, and a malformed one fails loud", async () => {
+  const ok = tmp({ "demo.yaml": DEMO_PLAYBOOK });
+  expect((await loadPlaybook(join(ok, "demo.yaml"))).scenarios[0]?.contradicted_by).toEqual([]);
+  rmSync(ok, { recursive: true, force: true });
+  const bad = tmp({
+    "demo.yaml": DEMO_PLAYBOOK.replace(
+      "    window: null",
+      '    window: null\n    contradicted_by: "admin account"',
+    ),
+  });
+  await expect(loadPlaybook(join(bad, "demo.yaml"))).rejects.toThrow(/contradicted_by/);
+  rmSync(bad, { recursive: true, force: true });
+  const blank = tmp({
+    "demo.yaml": DEMO_PLAYBOOK.replace(
+      "    window: null",
+      '    window: null\n    contradicted_by: [""]',
+    ),
+  });
+  await expect(loadPlaybook(join(blank, "demo.yaml"))).rejects.toThrow(/contradicted_by/);
+  rmSync(blank, { recursive: true, force: true });
+});
+
+test("a contradicted_by phrase the ranker would shorten or empty fails loud", async () => {
+  for (const phrase of ["C2", "AD recon", "no implant", "C2 lateral/movement", "AD recon,more"]) {
+    const d = tmp({
+      "demo.yaml": DEMO_PLAYBOOK.replace(
+        "    window: null",
+        `    window: null\n    contradicted_by: ["${phrase}"]`,
+      ),
+    });
+    await expect(loadPlaybook(join(d, "demo.yaml"))).rejects.toThrow(/contradicted_by/);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("more contradicted_by phrases than the cap fails loud", async () => {
+  const many = Array.from({ length: 13 }, (_, i) => `"phrase word${"x".repeat(i + 1)}"`).join(", ");
+  const d = tmp({
+    "demo.yaml": DEMO_PLAYBOOK.replace(
+      "    window: null",
+      `    window: null\n    contradicted_by: [${many}]`,
+    ),
+  });
+  await expect(loadPlaybook(join(d, "demo.yaml"))).rejects.toThrow(/at most 12/);
+  rmSync(d, { recursive: true, force: true });
+});

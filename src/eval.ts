@@ -22,6 +22,12 @@ export type EvalCase = {
   expected: string;
   /** Confusable readings this evidence must not put first. */
   must_not_top1?: string[];
+  /**
+   * Readings the evidence rules out, which must carry a contradicted_by flag when served.
+   * Contradictions are flags, not score, so this is how a ruled-out reading that still ranks
+   * high is held to account. A reading outside the served candidates needs no flag.
+   */
+  must_flag?: string[];
 };
 
 export type Arm = "exact" | "hybrid";
@@ -37,10 +43,15 @@ export type EvalReport = {
   mrr: number;
   precision_violations: string[];
   passing_at_2: string[];
+  /** "<case id>: <scenario key>" for each must_flag reading served without a flag. */
+  flag_misses: string[];
   misses: { id: string; expected: string; got: string[] }[];
 };
 
-export type Baseline = Partial<Record<Arm, Omit<EvalReport, "misses">>>;
+// flag_misses arrived after the first baselines; absent there means none were recorded.
+export type Baseline = Partial<
+  Record<Arm, Omit<EvalReport, "misses" | "flag_misses"> & { flag_misses?: string[] }>
+>;
 
 const ROOT = join(import.meta.dir, "..");
 const BASELINE_PATH = join(ROOT, "eval", "baseline.json");
@@ -52,7 +63,7 @@ export function assertCases(cases: EvalCase[], corpus: Corpus): void {
   for (const c of cases) {
     if (seen.has(c.id)) throw new Error(`duplicate eval case id: ${c.id}`);
     seen.add(c.id);
-    for (const key of [c.expected, ...(c.must_not_top1 ?? [])]) {
+    for (const key of [c.expected, ...(c.must_not_top1 ?? []), ...(c.must_flag ?? [])]) {
       if (!served.has(key)) throw new Error(`eval case ${c.id}: ${key} is not a served scenario`);
     }
   }
@@ -67,12 +78,13 @@ export async function runEval(cases: EvalCase[], ctx: Ctx, arm: Arm): Promise<Ev
   let at8 = 0;
   let rr = 0;
   const violations: string[] = [];
+  const flagMisses: string[] = [];
   const passing: string[] = [];
   const misses: EvalReport["misses"] = [];
   for (const c of cases) {
     const r = (await handleTool("ir_classify", { evidence: c.evidence }, ctx)) as {
       semantic_ranking: boolean;
-      candidates: { key: string }[];
+      candidates: { key: string; contradicted_by: string[] }[];
     };
     // An eval that silently ran without embeddings would report the exact arm as hybrid.
     if (r.semantic_ranking !== (arm === "hybrid")) {
@@ -90,6 +102,10 @@ export async function runEval(cases: EvalCase[], ctx: Ctx, arm: Arm): Promise<Ev
       rr += 1 / rank;
     }
     if (c.must_not_top1?.includes(keys[0] ?? "")) violations.push(c.id);
+    for (const key of c.must_flag ?? []) {
+      const served = r.candidates.find((x) => x.key === key);
+      if (served && served.contradicted_by.length === 0) flagMisses.push(`${c.id}: ${key}`);
+    }
   }
   const n = cases.length;
   return {
@@ -102,6 +118,7 @@ export async function runEval(cases: EvalCase[], ctx: Ctx, arm: Arm): Promise<Ev
     mrr: round(rr / n),
     precision_violations: violations,
     passing_at_2: passing,
+    flag_misses: flagMisses,
     misses,
   };
 }
@@ -130,6 +147,10 @@ export function regressions(report: EvalReport, baseline: Baseline): string[] {
   for (const id of report.precision_violations) {
     if (!base.precision_violations.includes(id))
       out.push(`case ${id} now puts a confusable reading first`);
+  }
+  for (const miss of report.flag_misses) {
+    if (!(base.flag_misses ?? []).includes(miss))
+      out.push(`case ${miss} no longer carries a contradicted_by flag`);
   }
   return out;
 }
@@ -180,6 +201,7 @@ if (import.meta.main) {
   for (const m of misses)
     console.log(`  miss ${m.id}: expected ${m.expected}, top 2 ${m.got.join(", ")}`);
   for (const id of report.precision_violations) console.log(`  confusable first: ${id}`);
+  for (const miss of report.flag_misses) console.log(`  unflagged: ${miss}`);
   const baseline = await readBaseline();
   if (flags.has("--write-baseline")) {
     await Bun.write(BASELINE_PATH, `${JSON.stringify({ ...baseline, [arm]: summary }, null, 2)}\n`);

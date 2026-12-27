@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { writeDraft } from "../src/inbox.ts";
+import { UNASSIGNED_STAGE, writeDraft } from "../src/inbox.ts";
 import { loadIndex } from "../src/index/load.ts";
 import { loadCorpus } from "../src/load.ts";
 import { promote, reject, reviewListing, unlinkSameFile } from "../src/review.ts";
@@ -43,6 +43,8 @@ const sha = (path: string) => createHash("sha256").update(readFileSync(path)).di
 
 /** Promote as the reviewer does after reading the listing: approving these bytes, not the path. */
 const approve = (path: string, criteriaDir: string) => promote(path, sha(path), criteriaDir);
+/** Reject as the reviewer does after reading the listing: turning down these bytes, not the path. */
+const decline = (path: string, inbox: string) => reject(path, sha(path), inbox);
 
 const rmAll = (...dirs: string[]) => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -72,7 +74,9 @@ test("a symlink, a FIFO or an oversized draft is refused by every reader, never 
     await expect(promote(join(inbox, "pipe.yaml"), "0".repeat(64), criteriaDir)).rejects.toThrow(
       /not a regular file/,
     );
-    await expect(reject(join(inbox, "pipe.yaml"), inbox)).rejects.toThrow(/not a regular file/);
+    await expect(reject(join(inbox, "pipe.yaml"), "0".repeat(64), inbox)).rejects.toThrow(
+      /not a regular file/,
+    );
     expect(await Bun.file(join(inbox, "rejected.jsonl")).exists()).toBe(false);
     // The cap is on what is read: one byte over 1 MiB is refused on size, exactly 1 MiB is read
     // in full and then fails as a draft (a megabyte of spaces parses to nothing), not on size.
@@ -128,7 +132,7 @@ test("promote takes the sha256 the listing printed and refuses any other bytes",
     const fresh = sha(path);
     expect(fresh).not.toBe(digest);
     expect(await promote(path, ` ${fresh.toUpperCase()}\n`, criteriaDir)).toBe(
-      "demo/proposed/pinned",
+      "demo/defender/s2-pinned",
     );
     expect(await Bun.file(path).exists()).toBe(false);
   } finally {
@@ -136,20 +140,66 @@ test("promote takes the sha256 the listing printed and refuses any other bytes",
   }
 });
 
-test("the CLI refuses --promote without --sha256 before touching the draft", () => {
+test("the CLI refuses --promote and --reject without --sha256 before touching the draft", () => {
   const parent = tmp({});
   const draft = join(parent, "never-opened.yaml");
+  const run = (argv: string[]) => {
+    const r = Bun.spawnSync(["bun", "src/review.ts", ...argv], { cwd: root });
+    return { code: r.exitCode, err: r.stderr.toString() };
+  };
   try {
+    const digest = "0".repeat(64);
     for (const argv of [
       ["--promote", draft],
       ["--promote", draft, "--sha256"],
-      ["--promote", draft, "--inbox", parent, "--sha256", "0".repeat(64)],
+      ["--promote", draft, "--inbox", parent, "--sha256", digest], // --inbox is reject's
+      ["--promote", draft, "--sha256", digest, "--sha256", digest],
+      ["--promote", draft, "--sha256", digest, "extra"],
     ]) {
-      const run = Bun.spawnSync(["bun", "src/review.ts", ...argv], {
-        cwd: root,
-      });
-      expect(run.exitCode).not.toBe(0);
-      expect(run.stderr.toString()).toContain("usage: review --promote <draft> --sha256");
+      const { code, err } = run(argv);
+      expect(code).not.toBe(0);
+      expect(err).toContain("usage: review --promote <draft> --sha256");
+    }
+    for (const argv of [
+      ["--reject", draft],
+      ["--reject"], // a bare command must not print the listing and exit 0
+      ["--reject", "--sha256", digest], // a flag in the draft's place is not a path
+      ["--reject", draft, "--inbox", parent],
+      ["--reject", draft, "--sha256", "--inbox"], // a flag in a value's place is not a value
+      ["--reject", draft, "--sha256", digest, "--other", "x"],
+    ]) {
+      const { code, err } = run(argv);
+      expect(code).not.toBe(0);
+      expect(err).toContain("usage: review --reject <draft> --sha256");
+    }
+    // A mistyped command is a usage error too, not the listing.
+    for (const argv of [
+      ["--rejct", draft, "--sha256", digest],
+      ["--inbox"],
+      ["--inbox", "--stale"], // a flag is not a directory
+      ["--inbox", parent, "extra"],
+      ["--stale", "x"],
+    ]) {
+      const { code, err } = run(argv);
+      expect(code).not.toBe(0);
+      expect(err).toContain("usage: review [--inbox <dir>]");
+    }
+    // An inbox the reviewer named must exist: a typo must not read as nothing to review.
+    const missing = run(["--inbox", join(parent, "_inbx")]);
+    expect(missing.code).not.toBe(0);
+    expect(missing.err).toContain("cannot list inbox (ENOENT)");
+    const file = run(["--inbox", join(root, "package.json")]);
+    expect(file.code).not.toBe(0);
+    expect(file.err).toContain("cannot list inbox (ENOTDIR)");
+    // With the digest, in either order, the flags parse and the draft itself is what is refused.
+    for (const argv of [
+      ["--reject", draft, "--sha256", digest, "--inbox", parent],
+      ["--reject", draft, "--inbox", parent, "--sha256", digest],
+    ]) {
+      const { code, err } = run(argv);
+      expect(code).not.toBe(0);
+      expect(err).not.toContain("usage:");
+      expect(err).toContain("cannot open draft (ENOENT)");
     }
   } finally {
     rmAll(parent);
@@ -202,7 +252,7 @@ test("reject deletes the draft and appends one record line", async () => {
       { playbook: "demo", title: "Declined", why: "w", source: "advisory:X" },
       inbox,
     );
-    const id = await reject(draft, inbox);
+    const id = await decline(draft, inbox);
     expect(id).toBe("demo/proposed/declined");
     expect(await Bun.file(draft).exists()).toBe(false);
     const lines = (await Bun.file(join(inbox, "rejected.jsonl")).text()).trim().split("\n");
@@ -210,6 +260,48 @@ test("reject deletes the draft and appends one record line", async () => {
     const rec = JSON.parse(lines[0] as string);
     expect(rec).toMatchObject({ playbook: "demo", source: "advisory:X", title: "Declined" });
     expect(typeof rec.rejected_at).toBe("string");
+    // The record names the bytes turned down, so two drafts with one title stay apart.
+    expect(rec.sha256).toMatch(/^[0-9a-f]{64}$/);
+  } finally {
+    rmAll(parent);
+  }
+});
+
+test("reject takes the sha256 the listing printed and records only those bytes", async () => {
+  const parent = tmp({});
+  const inbox = join(parent, "_inbox");
+  try {
+    const draft = await writeDraft(
+      { playbook: "demo", title: "Listed", why: "w", source: "advisory:L" },
+      inbox,
+    );
+    const digest = sha(draft);
+    expect((await reviewListing(inbox, 1000)).join("\n")).toContain(`  sha256: ${digest}`);
+    // The CLI lists another inbox with --inbox, so the digest a reject there needs is printed.
+    const listed = Bun.spawnSync(["bun", "src/review.ts", "--inbox", inbox], { cwd: root });
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout.toString()).toContain(`  sha256: ${digest}`);
+    // A wrong, short or malformed digest refuses, nothing is recorded, the draft stays.
+    for (const bad of ["x".repeat(64), digest.slice(0, 32), ""]) {
+      await expect(reject(draft, bad, inbox)).rejects.toThrow(/whole sha256/);
+    }
+    await expect(reject(draft, "0".repeat(64), inbox)).rejects.toThrow(
+      /changed since it was listed, so the approved bytes are not what would be rejected/,
+    );
+    expect(await Bun.file(join(inbox, "rejected.jsonl")).exists()).toBe(false);
+    expect(await Bun.file(draft).exists()).toBe(true);
+    // Rewritten after the listing: the old digest no longer names these bytes, so the record
+    // is not written for a title the reviewer never turned down.
+    writeFileSync(draft, (await Bun.file(draft).text()).replace("advisory:L", "advisory:SWAPPED"));
+    await expect(reject(draft, digest, inbox)).rejects.toThrow(/changed since it was listed/);
+    expect(await Bun.file(join(inbox, "rejected.jsonl")).exists()).toBe(false);
+    // The fresh digest, in any case and padded, records and deletes.
+    expect(await reject(draft, ` ${sha(draft).toUpperCase()}\n`, inbox)).toBe(
+      "demo/proposed/listed",
+    );
+    const rec = JSON.parse((await Bun.file(join(inbox, "rejected.jsonl")).text()).trim());
+    expect(rec).toMatchObject({ source: "advisory:SWAPPED", title: "Listed" });
+    expect(yamlIn(inbox)).toEqual([]);
   } finally {
     rmAll(parent);
   }
@@ -224,12 +316,14 @@ test("reject refuses a draft outside the inbox and a symlinked record", async ()
       { playbook: "demo", title: "t", why: "w", source: "s" },
       elsewhere,
     );
-    await expect(reject(outsidePath, inbox)).rejects.toThrow(/only a draft in the inbox/);
+    await expect(decline(outsidePath, inbox)).rejects.toThrow(/only a draft in the inbox/);
     const inside = await writeDraft({ playbook: "demo", title: "t", why: "w", source: "s" }, inbox);
     const target = join(elsewhere, "target.txt");
     writeFileSync(target, "");
     symlinkSync(target, join(inbox, "rejected.jsonl"));
-    await expect(reject(inside, inbox)).rejects.toThrow();
+    await expect(decline(inside, inbox)).rejects.toThrow(
+      /rejected\.jsonl is not a regular file \((ELOOP|EMLINK)\)/,
+    );
     expect(await Bun.file(target).text()).toBe("");
     expect(yamlIn(inbox)).toHaveLength(1);
   } finally {
@@ -247,18 +341,20 @@ test("reject refuses the record itself, a symlinked draft, and a FIFO record", a
       join(inbox, "rejected.jsonl"),
       '{"playbook":"demo","source":"s","title":"x","criterion":{}}\n',
     );
-    await expect(reject(join(inbox, "rejected.jsonl"), inbox)).rejects.toThrow(/not a draft file/);
+    await expect(decline(join(inbox, "rejected.jsonl"), inbox)).rejects.toThrow(/not a draft file/);
     const outside = await writeDraft(
       { playbook: "demo", title: "o", why: "w", source: "s" },
       outsideDir,
     );
     symlinkSync(outside, join(inbox, "link.yaml"));
-    await expect(reject(join(inbox, "link.yaml"), inbox)).rejects.toThrow(/not a regular file/);
+    await expect(decline(join(inbox, "link.yaml"), inbox)).rejects.toThrow(/not a regular file/);
     rmSync(join(inbox, "rejected.jsonl"));
     // The FIFO is the fixture; a missing mkfifo must fail here, not as a wrong reject verdict.
     expect(Bun.spawnSync(["mkfifo", join(inbox, "rejected.jsonl")]).exitCode).toBe(0);
-    await expect(reject(draft, inbox)).rejects.toThrow(/rejected\.jsonl/);
+    await expect(decline(draft, inbox)).rejects.toThrow(/rejected\.jsonl/);
     expect(await Bun.file(draft).exists()).toBe(true);
+    // The record is refused before the draft is touched, and the refusal names the record.
+    await expect(decline(draft, inbox)).rejects.toThrow(/cannot open rejected\.jsonl \(ENXIO\)/);
   } finally {
     rmAll(parent, outsideDir);
   }
@@ -334,6 +430,90 @@ test("promote appends to the owning playbook as active with validated_at set, an
   expect(promoted?.source).toBe("advisory:AA26-123A");
   expect(await Bun.file(draftPath).exists()).toBe(false);
   rmSync(d, { recursive: true, force: true });
+});
+
+test("promote replaces the temporary proposed id with the corpus's own shape", async () => {
+  // Served ids read playbook/platform/s<stage>-<slug>, as the hand-authored ones do; the
+  // draft's playbook/proposed/<title> id exists only because placement can come later.
+  const d = tmp({ "demo.yaml": DEMO_PLAYBOOK });
+  try {
+    const short = await writeDraft(
+      { playbook: "demo", title: "Fake CAPTCHA paste chain", why: "w", source: "s", ...PLACED },
+      join(d, "_inbox"),
+    );
+    expect(await approve(short, d)).toBe("demo/defender/s2-fake-captcha-paste-chain");
+    // A long title is cut at a word boundary, never mid-word and never past 48 characters.
+    const long = await writeDraft(
+      {
+        playbook: "demo",
+        title: "Agent-tempo script volume and numeric job-ID filenames in the web root or temp",
+        why: "w",
+        source: "s",
+        ...PLACED,
+      },
+      join(d, "_inbox"),
+    );
+    const id = await approve(long, d);
+    expect(id).toBe("demo/defender/s2-agent-tempo-script-volume-and-numeric-job-id");
+    const slug = id.split("/")[2]?.replace(/^s\d+-/, "") ?? "";
+    expect(slug.length).toBeLessThanOrEqual(48);
+    expect((await loadCorpus(d)).criteria.some((c) => c.id === id)).toBe(true);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("promote keeps an id the reviewer set, and refuses a minted id that already exists", async () => {
+  const d = tmp({ "demo.yaml": DEMO_PLAYBOOK });
+  try {
+    const own = await writeDraft(
+      { playbook: "demo", title: "Anything", why: "w", source: "s", ...PLACED },
+      join(d, "_inbox"),
+    );
+    writeFileSync(
+      own,
+      (await Bun.file(own).text()).replace(/^ {2}id: .*$/m, '  id: "demo/defender/s2-my-name"'),
+    );
+    expect(await approve(own, d)).toBe("demo/defender/s2-my-name");
+    // The fixture already serves demo/defender/s2-rmm-tools-first-seen.
+    const dup = await writeDraft(
+      { playbook: "demo", title: "RMM tools first seen", why: "w", source: "s", ...PLACED },
+      join(d, "_inbox"),
+    );
+    await expect(approve(dup, d)).rejects.toThrow(/id already exists/);
+    expect(await Bun.file(dup).exists()).toBe(true);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("promote mints the id under the playbook a reviewer re-homed the draft to, and refuses an invalid one", async () => {
+  const other = DEMO_PLAYBOOK.replaceAll("demo", "other");
+  const d = tmp({ "demo.yaml": DEMO_PLAYBOOK, "other.yaml": other });
+  try {
+    const moved = await writeDraft(
+      { playbook: "demo", title: "Moved", why: "w", source: "s", ...PLACED },
+      join(d, "_inbox"),
+    );
+    writeFileSync(
+      moved,
+      (await Bun.file(moved).text()).replace(/^playbook: .*$/m, 'playbook: "other"'),
+    );
+    expect(await approve(moved, d)).toBe("other/defender/s2-moved");
+    // A temporary slug a reviewer edited into a path would mint a four-segment id.
+    const pathy = await writeDraft(
+      { playbook: "demo", title: "P", why: "w", source: "s", ...PLACED },
+      join(d, "_inbox"),
+    );
+    writeFileSync(
+      pathy,
+      (await Bun.file(pathy).text()).replace(/^ {2}id: .*$/m, '  id: "demo/proposed/a/b"'),
+    );
+    await expect(approve(pathy, d)).rejects.toThrow(/not a valid criterion id/);
+    expect(await Bun.file(pathy).exists()).toBe(true);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
 });
 
 test("free text with YAML line breaks cannot forge draft fields", async () => {
@@ -555,13 +735,15 @@ test("the review listing shows every field promote serves", async () => {
       why: "w",
       source: "s",
       platform: "Defender XDR / Sentinel",
+      stage: "Stage 2 · Foothold",
       stage_ord: 2,
       query: "MARKER_QUERY | take 1",
     },
     inbox,
   );
   const text = (await reviewListing(inbox, 1000)).join("\n");
-  expect(text).toContain("  id: demo/proposed/t");
+  // The listing shows the id promote will serve, not the temporary one in the file.
+  expect(text).toContain("  id: demo/defender/s2-t");
   expect(text).toContain("  platform: Defender XDR / Sentinel · stage 2");
   expect(text).toContain("  tested: null · supersedes: null");
   expect(text).toContain("  attack: (none)");
@@ -606,11 +788,72 @@ test("ir_propose takes stage_ord strictly, as ir_hunt does", async () => {
   rmSync(d, { recursive: true, force: true });
 });
 
+test("ir_propose names the stage the playbook already serves at that stage_ord", async () => {
+  // Promote refuses "Unassigned" and any name that differs from the playbook's
+  // for the ord, so a draft placed by ord alone could never be promoted.
+  const d = tmp({});
+  const c = await ctxWithInbox(d);
+  const base = { playbook: "ransomware-response", title: "t", why: "w", source: "s" };
+  const served = c.corpus.criteria.find(
+    (x) => x.playbook === "ransomware-response" && x.status === "active" && x.stage_ord === 3,
+  );
+  if (served === undefined) throw new Error("fixture: ransomware-response serves no stage 3");
+  const r = (await handleTool("ir_propose", { ...base, stage_ord: 3 }, c)) as { draft: string };
+  const draft = Bun.YAML.parse(await Bun.file(r.draft).text()) as { criterion: Criterion };
+  expect(draft.criterion.stage).toBe(served.stage);
+  // An ord the playbook does not serve yet has no name to copy: the reviewer names it.
+  const none = (await handleTool("ir_propose", { ...base, stage_ord: 99 }, c)) as {
+    draft: string;
+  };
+  const unnamed = Bun.YAML.parse(await Bun.file(none.draft).text()) as { criterion: Criterion };
+  expect(unnamed.criterion.stage).toBe(UNASSIGNED_STAGE);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("ir_propose leaves the stage unassigned when its name already belongs to an earlier ord", async () => {
+  // Promote also checks name -> first ord. A name served at two ords is promotable
+  // only at the first, so copying it to the second would write a refused draft.
+  const d = tmp({});
+  const c = await ctxWithInbox(d);
+  const pb = "ransomware-response";
+  const at3 = c.corpus.criteria.find(
+    (x) => x.playbook === pb && x.status === "active" && x.stage_ord === 3,
+  );
+  if (at3 === undefined) throw new Error("fixture: ransomware-response serves no stage 3");
+  const reused = { ...at3, id: `${at3.id}-dup`, stage_ord: 98 };
+  const corpus = { ...c.corpus, criteria: [...c.corpus.criteria, reused] };
+  const r = (await handleTool(
+    "ir_propose",
+    { playbook: pb, title: "t", why: "w", source: "s", stage_ord: 98 },
+    { ...c, corpus },
+  )) as { draft: string };
+  const draft = Bun.YAML.parse(await Bun.file(r.draft).text()) as { criterion: Criterion };
+  expect(draft.criterion.stage).toBe(UNASSIGNED_STAGE);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("ir_propose refuses a platform the playbook does not have, as promote would", async () => {
+  // Promote rejects a platform outside the playbook's list; catching it at propose
+  // time names the valid ones while the proposer still has the context.
+  const d = tmp({});
+  const c = await ctxWithInbox(d);
+  const base = { playbook: "ransomware-response", title: "t", why: "w", source: "s" };
+  await expect(handleTool("ir_propose", { ...base, platform: "Linux (shell)" }, c)).rejects.toThrow(
+    /unknown platform/,
+  );
+  const known = c.corpus.playbooks.find((p) => p.slug === "ransomware-response")?.platforms[0];
+  if (known === undefined) throw new Error("fixture: ransomware-response lists no platforms");
+  const r = (await handleTool("ir_propose", { ...base, platform: known }, c)) as { draft: string };
+  const draft = Bun.YAML.parse(await Bun.file(r.draft).text()) as { criterion: Criterion };
+  expect(draft.criterion.platform).toBe(known);
+  rmSync(d, { recursive: true, force: true });
+});
+
 test("promote refuses an id another playbook already has, so the corpus still loads", async () => {
   const other = DEMO_PLAYBOOK.replaceAll("demo", "other");
   const d = tmp({ "demo.yaml": DEMO_PLAYBOOK, "other.yaml": other });
   const path = await writeDraft(
-    { playbook: "other", title: "t", why: "w", source: "s" },
+    { playbook: "other", title: "t", why: "w", source: "s", ...PLACED },
     join(d, "_inbox"),
   );
   writeFileSync(
@@ -660,7 +903,7 @@ test("promote refuses an unassigned stage, a platform the playbook lacks, and a 
   await expect(approve(nameAtNewOrd, d)).rejects.toThrow(
     /stage Stage 2 · Foothold is stage_ord 2 in this playbook — got stage_ord 8/,
   );
-  expect(await approve(newStage, d)).toMatch(/^demo\/proposed\//);
+  expect(await approve(newStage, d)).toMatch(/^demo\/defender\/s7-/);
   for (const p of [unplaced, noStage, renamed, newUnassigned, nameAtNewOrd]) {
     expect(await Bun.file(p).exists()).toBe(true);
   }
@@ -754,6 +997,6 @@ test("a title with no Latin letters or digits still gets a promotable id", async
     join(d, "_inbox"),
   );
   const id = await approve(path, d);
-  expect(id).toMatch(/^demo\/proposed\/untitled-[a-z0-9]+$/);
+  expect(id).toMatch(/^demo\/defender\/s2-untitled-[a-z0-9]+$/);
   rmSync(d, { recursive: true, force: true });
 });

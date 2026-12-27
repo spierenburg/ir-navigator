@@ -218,6 +218,26 @@ export const CASES: EvalCase[] = [
     evidence:
       "The vendor says the signed desktop app update we rolled out last week was malicious; EDR flags the trusted app loading an odd DLL and calling unknown domains.",
   },
+  {
+    id: "sc-agent-hook-own-repo",
+    expected: "supply-chain-response/scenario-6",
+    must_not_top1: ["supply-chain-response/scenario-4", "identity-breach-response/scenario-6"],
+    evidence:
+      "An engineer pulled one of our own repos and launched Claude Code in it. Within seconds a large JavaScript file nobody recognises was running under node and reading their AWS and GitHub tokens. The hook that called it came in with a commit no one on the team made.",
+  },
+  {
+    id: "sc-fake-mcp-server",
+    expected: "supply-chain-response/scenario-6",
+    must_not_top1: ["supply-chain-response/scenario-2"],
+    evidence:
+      "Someone in the trading team found an MCP server for a crypto exchange in an online listing, cloned it and hooked it up to their assistant. Python fetched an executable the moment the assistant launched, before they had asked it anything.",
+  },
+  {
+    id: "sc-agent-skill-stealer",
+    expected: "supply-chain-response/scenario-6",
+    evidence:
+      "A popular-looking skill for our coding assistant told it to run a setup check. Hours later saved browser passwords from that laptop were being used elsewhere.",
+  },
   // edge-exploitation-response. The first two are the logged cases closed as
   // "no playbook fit" (Ivanti advisory, PHP web app); the next three are the 2026-10-30
   // CTI alerts (Cisco SD-WAN, PHP2Shell on PAN-OS, VAPOR PANDA) as we first had them.
@@ -272,6 +292,35 @@ export const CASES: EvalCase[] = [
     evidence:
       "A domain controller logon came from an address in the VPN pool, but the account that logged on is not the VPN user who held that tunnel address at the time.",
   },
+  // Contradicting evidence: a VPN tabletop exercise, where an
+  // earlier reading kept the top spot after the evidence had ruled it out. Contradictions are
+  // flags, not score, so the ruled-out reading may still come first (a recorded precision
+  // violation) but must carry contradicted_by. Cumulative cases carry the history an analyst
+  // pastes in mid-incident, so earlier-stage words stay present.
+  {
+    id: "edge-advisory-then-rogue-admin",
+    expected: "edge-exploitation-response/scenario-4",
+    must_not_top1: ["edge-exploitation-response/scenario-1"],
+    must_flag: ["edge-exploitation-response/scenario-1", "edge-exploitation-response/scenario-2"],
+    evidence:
+      "Following up the vendor bulletin for our SSL VPN: its web log has hits on the vulnerable URL from three cloud-hosting addresses last Friday, all answered 200, and the box now has a local admin account called fgt-support that none of our engineers made. The SOC raised nothing.",
+  },
+  {
+    id: "edge-cumulative-dc-rdp",
+    expected: "edge-exploitation-response/scenario-5",
+    must_not_top1: ["edge-exploitation-response/scenario-1"],
+    must_flag: ["edge-exploitation-response/scenario-1", "edge-exploitation-response/scenario-2"],
+    evidence:
+      "After the VPN advisory we found exploit traffic and a rogue local admin on the appliance. Now the domain controller shows RDP sessions at 02:14 two nights running, coming from the appliance's inside interface, under a backup service account that sits in Domain Admins.",
+  },
+  {
+    id: "rw-extortion-after-encryption",
+    expected: "ransomware-response/scenario-1",
+    must_not_top1: ["ransomware-response/scenario-3"],
+    must_flag: ["ransomware-response/scenario-3"],
+    evidence:
+      "Our CEO got an email from the group with twenty payroll files as proof, a link to their leak page counting down seven days and a 40 BTC demand. Yesterday their encryptor already locked the Finance laptops and left a ransom note on each.",
+  },
   // kubernetes-compromise-response. Written from the cases in docs/kubernetes-compromise-scope.md, not lifted from the
   // scenario indicators. The confusable neighbours are the cloud-key and non-human-identity
   // readings that ir_classify put first before this playbook existed.
@@ -293,12 +342,13 @@ export const CASES: EvalCase[] = [
     expected: "kubernetes-compromise-response/scenario-3",
     must_not_top1: ["cloud-incident-response/scenario-5"],
     evidence:
-      "Falco alerted that a container in a web app pod launched sh and then connected out to the instance metadata IP of the node's cloud account. The application itself was exploited through a file upload. The apiserver audit log shows nothing inside the container.",
+      "Falco alerted that a container in the juiceshop pod launched sh and then connected out to the instance metadata IP of the node's cloud account. The application itself was exploited through a file upload. The apiserver audit log shows nothing inside the container.",
   },
   {
     id: "k8s-cluster-admin-privileged-daemonset",
     expected: "kubernetes-compromise-response/scenario-4",
     must_not_top1: ["cloud-incident-response/scenario-1", "identity-breach-response/scenario-6"],
+    must_flag: ["kubernetes-compromise-response/scenario-1"],
     evidence:
       "Audit events show a new ClusterRoleBinding to cluster-admin created by a workload identity, then a privileged DaemonSet with a hostPath mount of / scheduled into kube-system. One node ran it. Nothing is encrypted and there is no ransom note.",
   },

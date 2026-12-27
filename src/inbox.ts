@@ -31,6 +31,34 @@ function slugify(input: string): string {
     .replace(/^-|-$/g, "");
 }
 
+/** The middle segment of a draft's temporary id; promote replaces the whole id. */
+export const PROPOSED_SEGMENT = "proposed";
+// The hand-authored corpus caps the slug after s<stage>- at 48 characters.
+const SLUG_MAX = 48;
+
+/** A title as an id slug: at most SLUG_MAX characters, cut at a word boundary when one exists. */
+export function shortSlug(title: string): string {
+  const s = slugify(title);
+  if (s.length <= SLUG_MAX) return s;
+  const cut = s.slice(0, SLUG_MAX + 1).lastIndexOf("-");
+  return (cut > 0 ? s.slice(0, cut) : s.slice(0, SLUG_MAX)).replace(/-$/, "");
+}
+
+/**
+ * The served id shape every hand-authored criterion has:
+ * playbook/<first word of the platform>/s<stage_ord>-<slug>, e.g.
+ * ransomware-response/defender/s4-dcsync-and-kerberoasting.
+ */
+export function servedCriterionId(
+  playbook: string,
+  platform: string,
+  stageOrd: number,
+  slug: string,
+): string {
+  const word = slugify(platform.split(/[\s/]+/)[0] ?? "") || slugify(platform);
+  return `${playbook}/${word}/s${stageOrd}-${slug}`;
+}
+
 /** Drafts are always status:draft — ir_propose cannot author served content (SPEC: one write path). */
 export async function writeDraft(input: DraftInput, inboxDir: string = INBOX): Promise<string> {
   const attack = input.attack ?? [];
@@ -43,10 +71,10 @@ export async function writeDraft(input: DraftInput, inboxDir: string = INBOX): P
   // A title with no Latin letters or digits slugifies to "": the id would end in
   // "/" and promote would refuse it, so such a draft gets a unique placeholder.
   const tag = randomUUID().slice(0, 8);
-  // Capped: the slug is part of the filename, and a long title would exceed the name limit.
-  const slug = slugify(input.title).slice(0, 80).replace(/-$/, "") || `untitled-${tag}`;
+  // Capped: the slug is part of the filename and of the id promote mints from it.
+  const slug = shortSlug(input.title) || `untitled-${tag}`;
   const criterion: Criterion = {
-    id: `${input.playbook}/proposed/${slug}`,
+    id: `${input.playbook}/${PROPOSED_SEGMENT}/${slug}`,
     status: "draft",
     source: input.source,
     validated_at: null,
@@ -70,6 +98,7 @@ export async function writeDraft(input: DraftInput, inboxDir: string = INBOX): P
   const lines = [
     "# Draft criterion awaiting human review. Edit freely, then list it with 'bun run review' and",
     "# promote it with 'bun run review --promote <this file> --sha256 <the digest the listing printed>'.",
+    "# The proposed id is temporary: promote serves it as <playbook>/<platform>/s<stage>-<slug>. Set your own id to keep it.",
     field("playbook", input.playbook, ""),
     "criterion:",
     field("id", criterion.id, "  "),

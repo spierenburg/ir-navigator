@@ -27,6 +27,8 @@ export type Scenario = Lifecycle & {
   attack: string[];
   /** Authored time window the brief covers, e.g. "14d back from the first indicator". Null = not authored. */
   window: string | null;
+  /** Authored phrases whose presence in the evidence rules this reading out. Empty = none authored. */
+  contradicted_by: string[];
 };
 
 /**

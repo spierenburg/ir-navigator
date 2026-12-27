@@ -6,7 +6,7 @@ import { readdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { TECHNIQUE_ID } from "./coverage/snapshot.ts";
 import { emitYaml } from "./emit.ts";
-import { INBOX, UNASSIGNED_STAGE } from "./inbox.ts";
+import { INBOX, PROPOSED_SEGMENT, servedCriterionId, UNASSIGNED_STAGE } from "./inbox.ts";
 import { loadCorpus, loadPlaybook, parsePlaybook } from "./load.ts";
 import { provenancePath, readProvenance } from "./provenance.ts";
 import { closing, openRegular, readBounded, writeAll } from "./regular-file.ts";
@@ -23,14 +23,21 @@ type FileIdent = { dev: number; ino: number };
 /** sha256 hex of the exact bytes a draft was read from: what the listing prints and promote demands. */
 type Draft = { playbook: string; criterion: Criterion; ident: FileIdent; digest: string };
 
-async function listDrafts(inboxDir: string = INBOX): Promise<string[]> {
+/**
+ * The draft files in an inbox. The default inbox may not exist yet (nothing
+ * has ever been proposed) and reads as empty; a directory the reviewer named
+ * with --inbox must exist, since a typo must not read as nothing to review.
+ */
+async function listDrafts(inboxDir: string, typed: boolean): Promise<string[]> {
   try {
     return (await readdir(inboxDir))
       .filter((n) => n.endsWith(".yaml"))
       .sort()
       .map((n) => join(inboxDir, n));
-  } catch {
-    return []; // no inbox directory yet — nothing has ever been proposed
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (!typed && code === "ENOENT") return [];
+    throw new ShownError(`cannot list inbox (${code ?? "unknown error"}): ${show(inboxDir)}`);
   }
 }
 
@@ -82,23 +89,29 @@ async function readDraft(path: string): Promise<Draft> {
 const DIGEST_HEX = 64;
 
 /**
- * The reviewer approves bytes, not a path: --promote takes the sha256 the
- * listing printed for the draft, and the draft is promoted only if the bytes
- * read now still hash to it. A draft rewritten between the listing and the
- * promote, with the same id, platform and stage and another query, fails
- * here, once the bytes are read and parsed and before the criterion's fields
- * and the playbook are checked. Case and surrounding whitespace are ignored.
+ * A decision names bytes, not a path: --promote and --reject both take the
+ * sha256 the listing printed for the draft, and act only if the bytes read
+ * now still hash to it. A draft rewritten between the listing and the
+ * decision, with the same id, platform and stage and another query, fails
+ * here, once the bytes are read and parsed and before anything is checked
+ * against the playbook, recorded or deleted. Case and surrounding whitespace
+ * are ignored. `verb` names the decision in the mismatch message.
  */
-function assertApproved(draft: Draft, approved: string, draftPath: string): void {
+function assertApproved(
+  draft: Draft,
+  approved: string,
+  draftPath: string,
+  verb: "promoted" | "rejected" = "promoted",
+): void {
   const given = approved.trim().toLowerCase();
   if (!/^[0-9a-f]+$/.test(given) || given.length !== DIGEST_HEX) {
     throw new ShownError(
-      `--promote needs the whole sha256 the listing printed (${DIGEST_HEX} hex digits) — got ${errorValue(approved)}`,
+      `--sha256 needs the whole sha256 the listing printed (${DIGEST_HEX} hex digits) — got ${errorValue(approved)}`,
     );
   }
   if (draft.digest !== given) {
     throw new ShownError(
-      `sha256 mismatch: the draft changed since it was listed, so the approved bytes are not what would be promoted — list again and read it: ${show(draftPath)}`,
+      `sha256 mismatch: the draft changed since it was listed, so the approved bytes are not what would be ${verb} — list again and read it: ${show(draftPath)}`,
     );
   }
 }
@@ -170,6 +183,27 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Ids are printed, logged and matched across the corpus: a plain path-like token.
 const CRITERION_ID = /^[a-z0-9]+([a-z0-9._/-]*[a-z0-9])?$/;
+
+// A temporary id from ir_propose: <any playbook>/proposed/<slug>, so a draft the
+// reviewer re-homed to another playbook is minted under its new playbook too.
+const TEMPORARY_ID = new RegExp(`^[a-z0-9-]+/${PROPOSED_SEGMENT}/(.+)$`);
+
+/**
+ * The id promote serves: a temporary id becomes playbook/<platform>/s<stage>-<slug>
+ * once the draft is placed; an id the reviewer wrote is kept. The listing prints
+ * this, so the id the reviewer approves is the id that is served.
+ */
+export function servedId(playbook: string, c: Criterion): string {
+  const slug = typeof c.id === "string" ? TEMPORARY_ID.exec(c.id)?.[1] : undefined;
+  const placed =
+    typeof c.platform === "string" &&
+    Number.isInteger(c.stage_ord) &&
+    c.stage_ord >= 1 &&
+    c.stage !== UNASSIGNED_STAGE;
+  return slug !== undefined && placed
+    ? servedCriterionId(playbook, c.platform, c.stage_ord, slug)
+    : c.id;
+}
 
 /** Fields of the approved criterion that do not read back identically (all of them if it is gone). */
 function changedFields(approved: Criterion, reloaded: Criterion | undefined): string[] {
@@ -258,21 +292,35 @@ export async function promote(
       `draft fields have the wrong type (${mistyped.join(", ")}) — text fields must be strings, tested an ISO date (YYYY-MM-DD), supersedes a criterion id, attack a list of technique ids (T1234 or T1234.001); fix it in ${show(draftPath)}`,
     );
   }
-  // loadCorpus refuses an id that two playbooks share, so the check spans every
-  // playbook; every status too, so a later status change cannot revive a clash.
-  const everything = await loadCorpus(criteriaDir, [...STATUSES] as Status[]);
-  const clash = everything.criteria.find((c) => c.id === promoted.id);
-  if (clash) {
-    throw new ShownError(
-      `id already exists in ${show(clash.playbook)}: ${show(promoted.id)} — give the draft a new id and set 'supersedes'`,
-    );
-  }
   if (!Number.isInteger(promoted.stage_ord)) {
     throw new ShownError(
       `draft stage_ord must be an integer — got ${errorValue(promoted.stage_ord)}; fix it in ${show(draftPath)}`,
     );
   }
   assertPlaced(promoted, pb, draftPath);
+  // Placed now, so the temporary id becomes the served shape — the id the listing showed.
+  const minted = servedId(draft.playbook, promoted);
+  if (minted !== promoted.id) {
+    if (
+      !CRITERION_ID.test(minted) ||
+      minted.split("/").some((s) => s === "") ||
+      minted.split("/").length !== 3
+    ) {
+      throw new ShownError(
+        `the served id ${errorValue(minted)} is not a valid criterion id — set the id yourself in ${show(draftPath)}`,
+      );
+    }
+    promoted.id = minted;
+  }
+  // loadCorpus refuses an id that two playbooks share, so the check spans every
+  // playbook; every status too, so a later status change cannot revive a clash.
+  const everything = await loadCorpus(criteriaDir, [...STATUSES] as Status[]);
+  const clash = everything.criteria.find((c) => c.id === promoted.id);
+  if (clash) {
+    throw new ShownError(
+      `id already exists in ${show(clash.playbook)}: ${show(promoted.id)} — set a different id in ${show(draftPath)}, and 'supersedes' if it replaces that one`,
+    );
+  }
   pb.criteria.push(promoted);
   const text = emitYaml(pb);
   // Verify before writing: a playbook that no longer loads takes the whole corpus down,
@@ -331,8 +379,12 @@ const PIPED_WIDTH = 40;
  * The inbox as the reviewer reads it. An unreadable draft is listed as such and
  * the listing continues: one bad file must not hide every draft after it.
  */
-export async function reviewListing(inboxDir: string = INBOX, width = 80): Promise<string[]> {
-  const drafts = await listDrafts(inboxDir);
+export async function reviewListing(
+  inboxDir: string = INBOX,
+  width = 80,
+  typed = inboxDir !== INBOX,
+): Promise<string[]> {
+  const drafts = await listDrafts(inboxDir, typed);
   if (drafts.length === 0) return ["inbox empty — nothing awaiting review"];
   const lines: string[] = [];
   for (const p of drafts) {
@@ -369,7 +421,8 @@ function draftLines(d: Draft, path: string, width: number): string[] {
   return [
     w(`\n${show(path)}`),
     w(`  [${d.playbook}] ${show(c.title)}`),
-    w(`  id: ${show(c.id)}`),
+    // The id promote will serve, not the temporary one in the file (SPEC: every served field is listed).
+    w(`  id: ${show(servedId(d.playbook, c))}`),
     // What --promote takes: the reviewer approves these bytes, not the path. Printed whole at
     // any width, since a digest split by wrap() would be copied in two pieces; it is hex only,
     // so it can pose as nothing if the terminal wraps it.
@@ -397,9 +450,15 @@ const REJECTED = "rejected.jsonl";
  * Delete a draft the reviewer turned down, recording its playbook, source and
  * title first so the decision is on the record. Nothing in this repo reads the
  * record back; it is an audit line for the reviewer. Only a draft in the inbox
- * can be rejected, and only into a regular record file.
+ * can be rejected, and only into a regular record file. Like promote, reject
+ * takes the sha256 the listing printed: the record names the bytes the
+ * reviewer turned down, not whatever is at the path now.
  */
-export async function reject(draftPath: string, inboxDir: string = INBOX): Promise<string> {
+export async function reject(
+  draftPath: string,
+  approved: string,
+  inboxDir: string = INBOX,
+): Promise<string> {
   // A path that does not resolve (no inbox yet, no such directory) is not in the inbox either.
   const realInbox = await realpath(inboxDir).catch(() => null);
   const parent = await realpath(dirname(draftPath)).catch(() => null);
@@ -415,17 +474,26 @@ export async function reject(draftPath: string, inboxDir: string = INBOX): Promi
   // readDraft's open, atomically with the read.
   if (!entryPath.endsWith(".yaml")) throw new ShownError(`not a draft file: ${show(draftPath)}`);
   const d = await readDraft(entryPath);
+  assertApproved(d, approved, draftPath, "rejected");
   const { source, title } = d.criterion as { source: unknown; title: unknown };
   if (typeof source !== "string" || typeof title !== "string") {
     throw new ShownError(
       `draft source and title must be text to record a rejection: ${show(draftPath)}`,
     );
   }
-  const entry = { playbook: d.playbook, source, title, rejected_at: new Date().toISOString() };
+  // The record names the bytes turned down, by digest, so two drafts with one title stay apart.
+  const entry = {
+    playbook: d.playbook,
+    source,
+    title,
+    sha256: d.digest,
+    rejected_at: new Date().toISOString(),
+  };
   // A symlink planted as the record must not redirect the append, and a FIFO
-  // planted there must not hang it: openRegular refuses both.
+  // planted there must not hang it: openRegular refuses both. The record lives in the
+  // resolved inbox, the same directory the draft was read from.
   const fh = await openRegular(
-    join(inboxDir, REJECTED),
+    join(realInbox, REJECTED),
     REJECTED,
     constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT,
     0o644,
@@ -554,34 +622,66 @@ export function staleLines(
   return [...note, ...staleReport(criteria, logText ?? "")];
 }
 
+/**
+ * The flags after `--promote <draft>` or `--reject <draft>`, each with one
+ * value, in any order. `--sha256` is not optional for either: without it the
+ * command would act on whatever is at the path now. `--inbox` names another
+ * inbox directory for reject, where the draft's record lives. Anything else
+ * is a usage error, so a mistyped flag cannot be read as a path.
+ */
+type DraftCmd = "--promote" | "--reject";
+
+const usageOf = (cmd: DraftCmd) =>
+  new ShownError(
+    `usage: review ${cmd} <draft> --sha256 <the 64 hex digits the listing printed>${cmd === "--reject" ? " [--inbox <dir>]" : ""}`,
+  );
+
+function draftFlags(cmd: DraftCmd, draft: string | undefined, rest: string[]) {
+  // A flag in the draft's place is a mistake, never a path.
+  if (!draft || draft.startsWith("--")) throw usageOf(cmd);
+  const seen = new Map<string, string>();
+  for (let i = 0; i < rest.length; i += 2) {
+    const [flag, value] = [rest[i], rest[i + 1]];
+    const allowed = flag === "--sha256" || (cmd === "--reject" && flag === "--inbox");
+    if (!allowed || !value || value.startsWith("--") || seen.has(flag)) throw usageOf(cmd);
+    seen.set(flag, value);
+  }
+  const sha256 = seen.get("--sha256");
+  if (!sha256) throw usageOf(cmd);
+  return { draft, sha256, inbox: seen.get("--inbox") ?? INBOX };
+}
+
+const LISTING_USAGE = "usage: review [--inbox <dir>] | --promote … | --reject … | --stale";
+
 if (import.meta.main) {
-  const [cmd, arg, flag, flagValue] = process.argv.slice(2);
-  // --inbox: a draft written to another inbox directory is rejected there, where its record lives.
-  const inboxArg = flag === "--inbox" && flagValue ? flagValue : INBOX;
+  const [cmd, arg, ...rest] = process.argv.slice(2);
   try {
-    if (cmd === "--promote" && arg) {
-      // --sha256 is not optional: without it promote would approve whatever is at the path now.
-      if (flag !== "--sha256" || !flagValue) {
-        throw new ShownError(
-          "usage: review --promote <draft> --sha256 <the 64 hex digits the listing printed>",
-        );
-      }
-      const id = await promote(arg, flagValue);
+    if (cmd === "--promote") {
+      const { draft, sha256 } = draftFlags(cmd, arg, rest);
+      const id = await promote(draft, sha256);
       console.log(
         `promoted ${show(id)} — now run 'bun run build:index' and commit the YAML and index together`,
       );
-    } else if (cmd === "--reject" && arg) {
-      const id = await reject(arg, inboxArg);
-      console.log(`rejected ${show(id)} — recorded in ${REJECTED}`);
-    } else if (cmd === "--stale") {
+    } else if (cmd === "--reject") {
+      const { draft, sha256, inbox } = draftFlags(cmd, arg, rest);
+      const id = await reject(draft, sha256, inbox);
+      console.log(`rejected ${show(id)} — recorded in ${show(join(inbox, REJECTED))}`);
+    } else if (cmd === "--stale" && arg === undefined) {
       await stale();
-    } else {
-      // Piped (to a pager, say), the real width is unknown: wrap narrow enough that
-      // the pager never wraps again and pushes padded text to a field's indentation.
+    } else if (
+      cmd === undefined ||
+      (cmd === "--inbox" && arg && !arg.startsWith("--") && rest.length === 0)
+    ) {
+      // The listing, of the default inbox or of another one (whose drafts are rejected with
+      // the same --inbox). Piped (to a pager, say), the real width is unknown: wrap narrow
+      // enough that the pager never wraps again and pushes padded text to a field's indentation.
       const width = process.stdout.isTTY ? process.stdout.columns : PIPED_WIDTH;
-      for (const line of await reviewListing(INBOX, width)) {
+      for (const line of await reviewListing(arg ?? INBOX, width)) {
         console.log(line);
       }
+    } else {
+      // A mistyped command must not print the listing and exit 0 as if it had done something.
+      throw new ShownError(LISTING_USAGE);
     }
   } catch (e) {
     // Errors can carry corpus or draft text, which Bun would print raw. Messages
