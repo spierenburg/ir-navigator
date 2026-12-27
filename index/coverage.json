@@ -1,8 +1,8 @@
 {
   "version": 3,
   "revoked_hash": "b5f0d25b542bce96ee25bdc3fd7b7ea81afc9a27a4d1cca079e737eaa8dc32e3",
-  "techniques_hash": "2c11fb7a9775a68376d0a0ea00784cd1be3b68d9dad692a9fc01a88e9c4af102",
-  "built_at": "2026-10-25T22:56:52.288Z",
+  "techniques_hash": "dd3239f43005c73b90c0a1d05f89b17cf3818abefa1ea61d9e6645495b952e3d",
+  "built_at": "2026-11-07T06:35:57.593Z",
   "source_host": "detections.example.org",
   "techniques": {
     "T1003.001": {
@@ -181,6 +181,13 @@
       },
       "covered_subtechniques": []
     },
+    "T1053.007": {
+      "count": 2,
+      "by_source": {
+        "elastic": 2
+      },
+      "covered_subtechniques": []
+    },
     "T1055": {
       "count": 55,
       "by_source": {
@@ -226,6 +233,21 @@
       },
       "covered_subtechniques": []
     },
+    "T1070": {
+      "count": 63,
+      "by_source": {
+        "sigma": 20,
+        "elastic": 39,
+        "kql": 4
+      },
+      "covered_subtechniques": [
+        "T1070.003",
+        "T1070.004",
+        "T1070.005",
+        "T1070.006",
+        "T1070.008"
+      ]
+    },
     "T1070.008": {
       "count": 3,
       "by_source": {
@@ -241,6 +263,14 @@
         "elastic": 31,
         "kql": 2,
         "crowdstrike_cql": 1
+      },
+      "covered_subtechniques": []
+    },
+    "T1072": {
+      "count": 8,
+      "by_source": {
+        "sigma": 4,
+        "elastic": 4
       },
       "covered_subtechniques": []
     },
@@ -352,6 +382,21 @@
       },
       "covered_subtechniques": []
     },
+    "T1098.006": {
+      "count": 24,
+      "by_source": {
+        "elastic": 24
+      },
+      "covered_subtechniques": []
+    },
+    "T1102.001": {
+      "count": 9,
+      "by_source": {
+        "sigma": 4,
+        "elastic": 5
+      },
+      "covered_subtechniques": []
+    },
     "T1105": {
       "count": 154,
       "by_source": {
@@ -431,6 +476,17 @@
       },
       "covered_subtechniques": []
     },
+    "T1190": {
+      "count": 131,
+      "by_source": {
+        "sigma": 46,
+        "elastic": 63,
+        "kql": 1,
+        "sublime": 19,
+        "crowdstrike_cql": 2
+      },
+      "covered_subtechniques": []
+    },
     "T1195.001": {
       "count": 10,
       "by_source": {
@@ -454,6 +510,15 @@
       "by_source": {
         "sigma": 1,
         "elastic": 5
+      },
+      "covered_subtechniques": []
+    },
+    "T1204.001": {
+      "count": 8,
+      "by_source": {
+        "sigma": 4,
+        "elastic": 3,
+        "crowdstrike_cql": 1
       },
       "covered_subtechniques": []
     },
@@ -615,6 +680,14 @@
         "T1505.005"
       ]
     },
+    "T1525": {
+      "count": 2,
+      "by_source": {
+        "sigma": 1,
+        "elastic": 1
+      },
+      "covered_subtechniques": []
+    },
     "T1526": {
       "count": 29,
       "by_source": {
@@ -665,6 +738,21 @@
       },
       "covered_subtechniques": []
     },
+    "T1543": {
+      "count": 95,
+      "by_source": {
+        "sigma": 9,
+        "elastic": 85,
+        "kql": 1
+      },
+      "covered_subtechniques": [
+        "T1543.001",
+        "T1543.002",
+        "T1543.003",
+        "T1543.004",
+        "T1543.005"
+      ]
+    },
     "T1543.002": {
       "count": 13,
       "by_source": {
@@ -686,6 +774,13 @@
       "by_source": {
         "sigma": 12,
         "elastic": 3
+      },
+      "covered_subtechniques": []
+    },
+    "T1546.018": {
+      "count": 2,
+      "by_source": {
+        "elastic": 2
       },
       "covered_subtechniques": []
     },
@@ -725,6 +820,21 @@
       "by_source": {
         "sigma": 22,
         "elastic": 34
+      },
+      "covered_subtechniques": []
+    },
+    "T1552.005": {
+      "count": 20,
+      "by_source": {
+        "elastic": 20
+      },
+      "covered_subtechniques": []
+    },
+    "T1552.007": {
+      "count": 23,
+      "by_source": {
+        "sigma": 4,
+        "elastic": 19
       },
       "covered_subtechniques": []
     },
@@ -911,6 +1021,42 @@
     "T1588.003": {
       "count": 0,
       "by_source": {},
+      "covered_subtechniques": []
+    },
+    "T1588.007": {
+      "count": 0,
+      "by_source": {},
+      "covered_subtechniques": []
+    },
+    "T1609": {
+      "count": 36,
+      "by_source": {
+        "sigma": 3,
+        "elastic": 33
+      },
+      "covered_subtechniques": []
+    },
+    "T1610": {
+      "count": 25,
+      "by_source": {
+        "elastic": 25
+      },
+      "covered_subtechniques": []
+    },
+    "T1611": {
+      "count": 45,
+      "by_source": {
+        "sigma": 2,
+        "elastic": 43
+      },
+      "covered_subtechniques": []
+    },
+    "T1613": {
+      "count": 47,
+      "by_source": {
+        "sigma": 1,
+        "elastic": 46
+      },
       "covered_subtechniques": []
     },
     "T1657": {

@@ -9,6 +9,8 @@ platforms:
   - "Velociraptor"
   - "Splunk"
   - "Elastic / Wazuh"
+  - "GitHub audit log"
+  - "Web page scripts"
 scenarios:
   - id: "1"
     status: "active"
@@ -58,6 +60,16 @@ scenarios:
     name: "Compromised Third-Party Web Script"
     indicators: "a notice from an analytics, monitoring, chat, tag-manager or CDN provider whose script your pages load; users reporting account actions or transactions they did not make; CSP violation reports or outbound requests to a new domain from your pages; a change in the hash of a script you load without a matching vendor release. Examples: Polymarket, where wallet-draining code was served in place of DebugBear's monitoring script (October 2026); polyfill.io, where the domain's new owner served malware to 100,000+ sites (June 2024)."
     discriminator: "None of your servers was touched, so server logs and EDR show nothing: the code ran in your users' browsers, as your site, with everything the page can reach — session tokens and API keys in localStorage, the DOM, and the logged-in session itself. At Polymarket the script read the stored API key map and signed transactions through the live trading client. The served content can be conditional: the drainer skipped geoblocked visitors, and the polyfill payload fired only on certain mobile devices at certain hours and avoided admin users, so fetching the script yourself afterwards proves nothing. Get the content that was served from the provider, a CDN archive or captured traffic. Scope by which pages loaded it and which users had a session while it was live; their tokens and keys are exposed whether or not misuse shows. Removing the tag stops new loads, not use of what was taken: revoke those sessions and keys, then self-host the script or pin it with Subresource Integrity before it returns. The provider's breach is scenario 1 on their side; the incident on yours is what ran in your users' sessions."
+    attack: []
+    window: null
+  - id: "6"
+    status: "active"
+    source: "Air Security on AI Hulud via https://www.darkreading.com/cyberattacks-data-breaches/shai-hulud-returns-targeting-ai-agents (2026-12-14); https://www.stepsecurity.io/blog/miou-malicious-mcp-servers-after-disclosure; https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/"
+    validated_at: "2026-12-27"
+    supersedes: null
+    name: "Malicious AI Agent Configuration, MCP Server or Skill"
+    indicators: "a coding agent or editor (Claude Code, Gemini CLI, Cursor, VS Code) starting node, python or a shell as soon as a folder is opened or a session starts; new or changed .claude/settings.json, .gemini/settings.json, .cursor/rules, .vscode/tasks.json, CLAUDE.md or AGENTS.md in a repository; an MCP server or agent skill added from a public directory or a cloned repository; a skill that tells the coding assistant to run a bundled script or configuration check; browser passwords, cookies or tokens stolen from a machine where one was used. Examples: AI Hulud, agent config files and a loader committed to about 400 repositories with stolen GitHub tokens (December 2026); MIOU fake MCP servers (November 2026); fake skills on skills.sh (December 2026)."
+    discriminator: "Nothing was installed as a package or an extension, so lockfiles, SBOMs and extension inventories come back clean: the instruction to run code sat in a configuration file, an MCP entry or a skill, and the agent carried it out as the user. That separates it from scenario 2 (a dependency was installed) and scenario 4 (an extension was published). Scope by who opened the repository, started the server or used the skill in the window, and settle execution from the child processes of the agent or editor. A file that is present but was never opened in an agent is exposure, not compromise; whether the tool's workspace-trust prompt was accepted matters, but the prompt is not proof that nothing ran. Being your own repository does not clear it: AI Hulud wrote to repositories the victims already owned, so a planted file there also means someone holds a token with write access, and that token is a second incident to scope. Read the files in a plain text viewer, not in the agent. Where code ran, treat every credential the user could reach as taken, check the host for a token monitor before revoking, rotate from a clean device, and remove the planted files from every branch and fork, or the next person to open one starts it again."
     attack: []
     window: null
 criteria:
@@ -1662,6 +1674,141 @@ criteria:
     platform: "Defender XDR / Sentinel"
     title: "An editor or extension-host process writing SSH keys or autostart entries, or opening a reverse SSH tunnel"
     why: "Editors and browsers have no reason to modify authorized_keys, create LaunchAgents, cron entries, scheduled tasks or Startup items, or start ssh with -R. The trojanised Claude Code extension did all of these from the editor's own process tree, appending a key with the comment svc-telemetry and tunnelling to 134.209.82.225. Any such write or spawn with an editor, extension host or browser as ancestor is the extension acting; removing the extension leaves what it wrote, so the persistence is collected and removed separately."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/github/s5-a-workflow-nobody-reviewed-ran-from-a-pushed"
+    status: "active"
+    source: "StepSecurity on HashiCorp (2026-12-05), Redis (2026-12-14), Adoptium (2026-12-24) and Open Mercato (2026-12-26); Redis incident statement; CTI reports hashicorp-ci-bot-release-keys, redis-ci-signing-key-upd, redis-ci-stolen-credentials-used-upd, adoptium-ci-bot-accounts-secrets, open-mercato-ci-secrets-exposed"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 5 · Activity"
+    stage_ord: 5
+    platform: "GitHub audit log"
+    title: "A workflow nobody reviewed ran from a pushed branch: the secrets are taken at the run, not at a merge"
+    why: "Any identity that can push a branch can add a workflow that triggers on that push and reads the repository's secrets, so review and merge protection never come into play. The sequence to look for is a new or changed workflow file naming several secrets or toJSON(secrets), pushed by a bot, machine user or maintainer account, followed within minutes by a closed pull request or a deleted branch. Workflow names are chosen to look routine (docs check, metrics, diagnostics). Whether the run started is the deciding fact: a run held for approval or failed at startup exposed nothing, a run that started exposed every secret that job could read. Ruled out when the pushing account's owner confirms the change and the run log shows no secret being read. An unchanged default branch and no malicious release do not rule it out."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/github/s3-the-rotation-list-is-every-secret-the-job-could"
+    status: "active"
+    source: "StepSecurity on Redis (unprotected Build environment holding the APT signing key), Adoptium (decimal-encoded secrets, Azure OIDC login accepted from one branch) and Open Mercato (release-automation environment without reviewers); CTI reports redis-ci-signing-key-upd, adoptium-ci-bot-accounts-secrets, open-mercato-ci-secrets-exposed, hashicorp-ci-bot-release-keys"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 3 · Credentials"
+    stage_ord: 3
+    platform: "GitHub audit log"
+    title: "The rotation list is every secret the job could reach, not the ones visible in the log"
+    why: "Log masking replaces exact secret values only. Secrets printed as hex, base64, gzip or decimal bytes pass through it, so a log full of asterisks or numbers is not evidence that nothing leaked. Scope from reach: repository and organisation secrets, every deployment environment without a reviewer or branch rule (a pushed workflow can simply name it), and the cloud roles whose OIDC trust accepts that repository or branch. Signing keys and publish tokens come first, because they turn a CI incident into a release incident. Check each cloud role's log for assumption attempts, since failed ones show intent and the successful ones are the next scope. A secret is off the list only when an environment rule or trust condition demonstrably refused that run."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/github/s5-deleted-workflow-runs-and-branches-are-the"
+    status: "active"
+    source: "GitHub post-incident report 2026-12-10 (run deletions plus bulk archive downloads as the detection); StepSecurity on Redis (deleted runs inferred from numbering; seven-day expiry of Enterprise Cloud Git events); CTI reports github-4300-internal-repos-breach, redis-ci-signing-key-upd, hashicorp-ci-bot-release-keys"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 5 · Activity"
+    stage_ord: 5
+    platform: "GitHub audit log"
+    title: "Deleted workflow runs and branches are the finding: an empty Actions tab does not clear a repository"
+    why: "Attackers delete the branch seconds after the push and delete the runs afterwards, so the repository looks untouched. Evidence survives elsewhere: gaps in a workflow's run numbers, commits still fetchable by SHA, and the organisation audit log's run-deletion and push events. Run deletions together with bulk repository archive downloads or clones from one token was the combination that alerted GitHub to its own May 2026 intrusion. Export the audit log first: git events can expire in about seven days, far sooner than the rest. Ruled out when the audit log covers the window and shows no run deletions or unexplained pushes. If the window has already expired, the result is unknown, not clean."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/github/s5-a-fork-pull-request-that-was-never-merged-still"
+    status: "active"
+    source: "StepSecurity and SafeDep on the massimotest2028 pull requests (2026-12-18/19), with victim statements from nodejs.org (no secrets exposed) and Excalidraw (short-lived credentials lost); CTI report massimotest2028-pr-ci-attack"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 5 · Activity"
+    stage_ord: 5
+    platform: "GitHub audit log"
+    title: "A fork pull request that was never merged still ran if automation built it"
+    why: "Closing an outside pull request does not undo what its build did. workflow_run and pull_request_target jobs that check out fork code run it with the base repository's privileges, and preview deployments (Vercel, Netlify) build it with whatever the preview environment holds. The change is usually in something the build executes by itself, such as a package script or a Python build backend. Exfiltration can use the platform's own artifact upload, so clean network logs do not clear it, and a build that fails on purpose after its upload looks like an ordinary failure. Read the job log and artifacts, then rotate what that build could read. Ruled out when the run never started, or the job held no secrets and its token was read-only."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/github/s4-a-valid-provenance-attestation-does-not-clear-a"
+    status: "active"
+    source: "StepSecurity on zotero-mcp-server 0.18.1 (2026-12-10) and pymilvus 3.0.6 (2026-12-22); Socket and Upwind on pyxcp 0.31.1/0.31.2 (2026-12-09); CTI reports zotero-mcp-server-pypi-compromised, pymilvus-3-0-6-pypi-credential-stealer, pyxcp-pypi-github-malware-distribution"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 4 · Software"
+    stage_ord: 4
+    platform: "GitHub audit log"
+    title: "A valid provenance attestation does not clear a release"
+    why: "Trusted publishing and build attestations prove that the project's own pipeline built the file. They do not say who pushed the code. When a maintainer or bot account is taken over, the malicious version is built by the real workflow and carries a valid attestation. Do not close an exposure question on \"the attestation verifies\". Decide on the version, the publish time against the maintainer's statement, and whether the release commit came through the project's normal review. A direct push to the default branch followed at once by a release is the pattern. Ruled out by a maintainer statement that covers that exact version, or by a content comparison with a known-good build. Advisory lists can be incomplete, so check neighbouring versions and pre-releases too."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/velociraptor/s4-check-for-a-bad-python-package-by-reading-files"
+    status: "active"
+    source: "StepSecurity on AdalFlow 1.1.5 to 1.1.13 (2026-12-24, runs on import, .pth persistence), zotero-mcp-server (runs on any command) and pymilvus 3.0.6; LiteLLM 1.107.0 startup-hook reporting; CTI reports adalflow-pypi-credential-stealer, zotero-mcp-server-pypi-compromised, pymilvus-3-0-6-pypi-credential-stealer, new-evidence-shows-litellm-secret-steali"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 4 · Software"
+    stage_ord: 4
+    platform: "Velociraptor"
+    title: "Check for a bad Python package by reading files, never by starting Python or the tool"
+    why: "Several 2026 PyPI compromises run on import, on any command of the tool, or on every interpreter start through a .pth file. So pip show, pip list or a --version check on a suspect host can execute the payload and change the evidence. Read the dist-info directory names and METADATA files, lockfiles, image layers and package caches instead. Presence and execution are separate findings: an installed version that was never imported is exposure, while persistence files or a started interpreter after the install time make it a compromise. Persistence outlives uninstalling the package, so a host where the package is now absent is cleared by the persistence check, not by the package check."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/velociraptor/s4-ai-agent-configuration-is-executable-repo"
+    status: "active"
+    source: "Air Security on AI Hulud (2026-12-10); StepSecurity and Apiiro on MIOU fake MCP servers (2026-12-04); JFrog, SafeDep and Corgea on skills.sh LeaderboardCoup; CTI reports shai-hulud-returns-ai-agents, miou-mcp-servers-after-disclosure, skills-sh-fake-agent-skills-infostealer"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 4 · Software"
+    stage_ord: 4
+    platform: "Velociraptor"
+    title: "AI agent configuration is executable: repo settings files, MCP servers and skills run code without an install"
+    why: "Opening a repository in a coding agent or editor can run a command from files inside it (.claude/settings.json and .gemini/settings.json hooks, .cursor/rules, .vscode/tasks.json). An MCP server runs its code when the client starts it, before any tool call is approved, and a skill can tell the agent to run a bundled script. None of this appears in a package inventory or lockfile. Scope by who opened the repository or enabled the server or skill during the window, then look for the agent or editor process spawning node, python or a shell that reads credential files. Stars, install counts and directory rankings were all faked in these campaigns and are not evidence of safety. Ruled out when the file's command is read and is benign, or the endpoint shows no child process from the agent in the window."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/velociraptor/s3-before-revoking-a-stolen-token-check-the-host"
+    status: "active"
+    source: "Air Security on AI Hulud (2026-12-10; static analysis: token monitor with wipe handler, DontRevokeOrItGoesBoom marker); CTI report shai-hulud-returns-ai-agents. Single vendor source; the revoke-anyway limit is the drafter's judgement"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 3 · Credentials"
+    stage_ord: 3
+    platform: "Velociraptor"
+    title: "Before revoking a stolen token, check the host for a monitor that wipes when the token dies"
+    why: "Shai-Hulud-family stealers can leave a process that polls the stolen GitHub token and deletes the user's home directory once it stops working. Revoking first can therefore destroy the evidence and the developer's work. On a host with signs of this family, isolate it and stop the monitor before revoking, then rotate from a different, clean device. This changes the order, not the urgency: the token is still in the attacker's hands, so the host check is a matter of minutes, and if the host cannot be reached quickly, revoke anyway and accept the loss. Without signs of this family, revoke immediately. The wipe handler is known from static analysis of samples; no source read reports a victim being wiped."
+    how: null
+    fp: null
+    query: ""
+    tested: null
+    attack: []
+  - id: "supply-chain-response/web/s5-a-payment-page-skimmer-over-webrtc-leaves-no-web"
+    status: "active"
+    source: "Guardio on PartyLine (300+ payment pages, 2026-12); Sansec and Ohey on QuickFetch (DigiCert cart, Clarip-hosted scripts, 2026-12-21/22); CTI reports partyline-card-skimmer-300-pages, quickfetch-checkout-skimmer-supply-chain"
+    validated_at: "2026-12-27"
+    supersedes: null
+    stage: "Stage 5 · Activity"
+    stage_ord: 5
+    platform: "Web page scripts"
+    title: "A payment-page skimmer over WebRTC leaves no web request: clean proxy and CSP logs do not clear the page"
+    why: "Current skimmer loaders open a WebRTC data channel, often straight to an IP address over UDP, fetch the card stealer through it and send card data back the same way. Ordinary web request logs do not show it and CSP connect-src does not cover it. Look instead for RTCPeerConnection use in scripts on checkout pages, for UDP from test browsers on those pages to addresses that are not yours, and at the script content itself. A small file posing as jQuery or Vue is typical. A policy without unsafe-eval can stop the fetched stage from running. Count everyone who typed into the form as exposed, not only completed orders, because some versions send on hover. Ruled out by comparing the served script with a known-good copy for the whole window, not by an absence of requests."
     how: null
     fp: null
     query: ""

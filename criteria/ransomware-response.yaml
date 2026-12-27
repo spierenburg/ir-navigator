@@ -29,6 +29,7 @@ scenarios:
     indicators: "C2 beacons or unexpected RMM tools, AD reconnaissance (BloodHound, AdFind), new admin accounts, attempts to delete shadow copies, backup-console logins — and nothing encrypted yet."
     discriminator: "Don't tip them off one host at a time. Killing a single beacon tells the operator they are found while their other footholds stay live, and many then encrypt early. Contain at least as wide as they could be, in one move: cut estate or segment egress, revoke all sessions and disable the accounts seen, then map every foothold, account and persistence mechanism behind that cut — minutes to hours, not days. Go surgical only once the scope is known. Exception: anything destructive in progress — encryption starting, backup deletion, payload staging (GPO changes, PsExec copies to many hosts) — means contain immediately, at the widest level, scoped or not. Template: ransomware-pre-encryption."
     attack: []
+    contradicted_by: ["ransom note", "ransom notes", "file renames"]
   - id: "3"
     status: "active"
     source: "landing-page@2026-10-10"
@@ -38,6 +39,7 @@ scenarios:
     indicators: "an extortion email or call with sample files, a leak-site listing, nothing encrypted. Vishing variant (Silent Ransom / Luna Moth): a user was called by \"IT support\" and installed a legitimate remote-access tool — no malware anywhere."
     discriminator: "Backups do not help: this is a confidentiality incident. First validate the claim — do the samples come from us, and from which system? Then scope what left and whose data it is; the notification clocks started when you became aware. Cut the remote-access tool's path and every other foothold in one pass: block its egress, revoke the user's sessions (a reset alone leaves tokens valid), reset the credentials, and rebuild the hosts it ran on rather than uninstalling it. Nobody talks to the extortionist except through counsel or an insurer-approved negotiator. Template: ransomware-data-extortion."
     attack: []
+    contradicted_by: ["ransom note", "ransom notes", "file renames"]
   - id: "4"
     status: "active"
     source: "landing-page@2026-10-10"

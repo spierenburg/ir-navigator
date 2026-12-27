@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cosine, polarTokens, rank, tokens } from "../src/rank.ts";
+import { cosine, phraseMatcher, polarConflicts, polarTokens, rank, tokens } from "../src/rank.ts";
 
 const ITEMS = [
   { id: "a", text: "ransom notes appearing, mass file renames, canary-token hits" },
@@ -203,4 +203,125 @@ test("ordering is deterministic for equal scores", () => {
     textFor: (i: { text: string }) => i.text,
   };
   expect(rank(opts).map((x) => x.id)).toEqual(rank(opts).map((x) => x.id));
+});
+
+test("polarConflicts: evidence asserting what the item denies is a conflict", () => {
+  const item = polarTokens("Data Theft Without Encryption. An extortion email, nothing encrypted.");
+  expect(polarConflicts(new Set(polarTokens("encryption already hit finance")), item)).toEqual([
+    "encryption",
+  ]);
+  expect(polarConflicts(new Set(polarTokens("nothing encrypted yet")), item)).toEqual([]);
+});
+
+test("polarConflicts ignores evidence-side negation: it is rarely a claim about the item", () => {
+  const item = polarTokens("Backups Destroyed or Tampered");
+  const q = new Set(polarTokens("a login from an account that never touches backups"));
+  expect(polarConflicts(q, item)).toEqual([]);
+});
+
+test("contradictions are reported on the item and never change its score or order", () => {
+  const items = [
+    { id: "theft", text: "extortion email with sample files, nothing encrypted" },
+    { id: "encrypting", text: "ransom notes, files locked" },
+  ];
+  const queryTokens = polarTokens("extortion email with sample files and files encrypted");
+  const base = {
+    items,
+    queryTokens,
+    queryVector: null,
+    vectorFor: () => null,
+    textFor: (i: { text: string }) => i.text,
+    tokenize: polarTokens,
+  };
+  const before = rank(base);
+  const q = new Set(queryTokens);
+  const after = rank({
+    ...base,
+    contradictions: (i: { text: string }) => polarConflicts(q, polarTokens(i.text)),
+  });
+  const score = (r: typeof before, id: string) => r.find((x) => x.id === id)?.score ?? Number.NaN;
+  expect(after.find((x) => x.id === "theft")?.contradicted).toEqual(["encrypted"]);
+  expect(score(after, "theft")).toBe(score(before, "theft"));
+  expect(after.map((x) => x.id)).toEqual(before.map((x) => x.id));
+  expect(after.find((x) => x.id === "encrypting")?.contradicted).toEqual([]);
+});
+
+test("without a contradictions option nothing is penalised", () => {
+  const r = rank({
+    items: ITEMS,
+    queryTokens: tokens("ransom"),
+    queryVector: null,
+    vectorFor: () => null,
+    textFor: (i) => i.text,
+  });
+  expect(r.every((x) => x.contradicted.length === 0)).toBe(true);
+});
+
+const phrases = (text: string, authored: string[]) => phraseMatcher(text)(authored);
+
+test("phraseMatcher: a phrase the sentence denies, before it or after it, does not count", () => {
+  const authored = ["ransom note", "ransom notes", "file renames", "exploit requests", "ids hits"];
+  for (const text of [
+    "Nothing encrypted yet: no encryption, ransom notes or file renames.",
+    "a ransom note was not found",
+    "a ransom note isn't present",
+    "we didn't see file renames or a ransom note",
+    "no logs, ids hits, or worker crashes",
+    "We searched the web logs for exploit requests and IDS hits: nothing found.",
+    "Exploit requests? None seen.",
+  ]) {
+    expect(phrases(text, authored)).toEqual([]);
+  }
+});
+
+test("phraseMatcher: each distinct phrase is evaluated once per evidence", () => {
+  const match = phraseMatcher("a new admin account appeared");
+  expect(match(["admin account", "admin sessions"])).toEqual(["admin account"]);
+  expect(match(["admin account"])).toEqual(["admin account"]);
+});
+
+test("phraseMatcher: an authored phrase applies only when all its words are asserted", () => {
+  const authored = ["admin account", "ransom note"];
+  expect(phrases("a local admin account nobody made", authored)).toEqual(["admin account"]);
+  expect(phrases("no new admin account", authored)).toEqual([]);
+  expect(phrases("an account was used", authored)).toEqual([]);
+});
+
+test("phraseMatcher: an absence statement does not assert the phrase", () => {
+  const text = "the startup scripts are empty and the admin account list was empty";
+  expect(phrases(text, ["admin account", "startup scripts"])).toEqual([]);
+});
+
+test("phraseMatcher: the words must be adjacent, not scattered across the evidence", () => {
+  const text = "Advisory out. Our admin reviewed the service account list; nothing changed.";
+  expect(phrases(text, ["admin account"])).toEqual([]);
+});
+
+test("phraseMatcher: a negation in one clause does not veto a match in another", () => {
+  const text = "no admin sessions logged, but a new admin account appeared";
+  expect(phrases(text, ["admin account", "admin sessions"])).toEqual(["admin account"]);
+});
+
+test("phraseMatcher: adjacency does not run across a sentence or clause break", () => {
+  expect(phrases("logged in as admin. Account lockouts followed", ["admin account"])).toEqual([]);
+  expect(phrases("the admin, account owners notified", ["admin account"])).toEqual([]);
+});
+
+test("phraseMatcher: a stopword between the words breaks adjacency", () => {
+  expect(phrases("access granted to the admin for the account", ["admin account"])).toEqual([]);
+});
+
+test("phraseMatcher: a negation after the phrase about something else keeps the finding", () => {
+  const authored = ["admin account"];
+  for (const text of [
+    "a local admin account called fgt-support that none of our engineers made",
+    "a new admin account was created without admin approval",
+  ]) {
+    expect(phrases(text, authored)).toEqual(["admin account"]);
+  }
+});
+
+test("polarConflicts: an absence statement agrees with the item's denial", () => {
+  const q = new Set(polarTokens("The encryption queue was empty and the leak site lists us"));
+  expect(polarConflicts(q, polarTokens("Data Theft Without Encryption"))).toEqual([]);
 });

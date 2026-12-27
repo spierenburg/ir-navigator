@@ -1,8 +1,10 @@
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { phraseWords, polarTokens } from "./rank.ts";
 import { type Corpus, type PlaybookFile, SERVED_STATUS, STATUSES, type Status } from "./types.ts";
 
 const REQUIRED = ["playbook", "title", "platforms", "scenarios", "criteria", "steps", "actions"];
+const MAX_CONTRADICTED_BY = 12;
 
 // Lifecycle is validated per record, not trusted: loadCorpus filters on status,
 // so a missing or typo'd status would silently unserve the record. Fail loud instead.
@@ -39,11 +41,47 @@ export function parsePlaybook(text: string, path: string): PlaybookFile {
     throw new Error(`invalid playbook ${basename(path)}: missing keys ${missing.join(", ")}`);
   }
   const pb = parsed as unknown as PlaybookFile;
-  for (const s of pb.scenarios) assertLifecycle("scenario", s, path);
+  for (const s of pb.scenarios) {
+    assertLifecycle("scenario", s, path);
+    assertContradictedBy(s, path);
+  }
   for (const c of pb.criteria) assertLifecycle("criterion", c, path);
-  // window was added after migration; files that predate it mean "not authored", not "invalid".
-  pb.scenarios = pb.scenarios.map((s) => ({ ...s, window: s.window ?? null }));
+  // window and contradicted_by were added after migration; absent means "not authored", not "invalid".
+  pb.scenarios = pb.scenarios.map((s) => ({
+    ...s,
+    window: s.window ?? null,
+    contradicted_by: s.contradicted_by ?? [],
+  }));
   return pb;
+}
+
+// Checked against what the ranker will match, not the raw text: a bare string would be iterated
+// per character, and polarTokens drops short words and stopwords and folds a negator into the
+// next word, so "C2" would never fire and "AD recon" would quietly fire on any "recon".
+function assertContradictedBy(s: { id: string; contradicted_by?: unknown }, path: string): void {
+  const v = s.contradicted_by;
+  if (v === undefined || v === null) return;
+  const intact = (p: unknown) => {
+    if (typeof p !== "string") return false;
+    // Word for word, not a count: "C2 lateral/movement" drops C2 and splits the slash, and the
+    // two errors cancel out in a length comparison.
+    const words = phraseWords(p);
+    const kept = polarTokens(p);
+    return words.length > 0 && kept.length === words.length && kept.every((t, i) => t === words[i]);
+  };
+  // Each distinct phrase is matched on every ir_classify call; the cap bounds that per scenario.
+  if (Array.isArray(v) && v.length > MAX_CONTRADICTED_BY) {
+    throw new Error(
+      `invalid scenario ${s.id} in ${basename(path)}: contradicted_by holds at most ` +
+        `${MAX_CONTRADICTED_BY} phrases — got ${v.length}`,
+    );
+  }
+  if (!Array.isArray(v) || !v.every(intact)) {
+    throw new Error(
+      `invalid scenario ${s.id} in ${basename(path)}: contradicted_by must be a list of phrases ` +
+        "whose every word is a content word of 3+ characters, not a stopword or a negation",
+    );
+  }
 }
 
 /**

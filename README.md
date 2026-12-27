@@ -56,41 +56,82 @@ own case material, with public CTI confirming the gap. The scope docs in
 
 ## Architecture
 
+Two loops share one corpus: the serving loop reads it, the harvest loop
+writes it through one review gate.
+
+### Serving: evidence in, readings out
+
 ```
-                 HARVEST                                     SERVE
-                                                   ┌──────────────────────┐
- incident / report / runbook                       │  MCP client (analyst)│
-        │                                          └──────────┬───────────┘
-        ├─▶ ir_propose ──▶ criteria/_inbox/  (drafts)         │ stdio
-        │                        │                            ▼
-        └─▶ docs/<playbook>-scope.md                 ┌──────────────────────┐
-                 │                                   │  ir-navigator server │
-                 ▼                                   │  src/server.ts       │
-         draft scenarios in                          │  7 tools, src/tools.ts
-         criteria/<playbook>.yaml                    └──┬────────┬───────┬──┘
-                 │                                      │        │       │
-                 ▼                                   reads     reads   appends
-       bun run review --promote --sha256                │        │       │
-                 │                                      ▼        ▼       ▼
-                 ▼                            criteria/   index/     provenance.jsonl
-   ┌─────────────────────────────┐            *.yaml      vectors.json   (deliveries +
-   │ criteria/*.yaml             │◀───────────────┘       coverage.json   decisions)
-   │ 9 playbooks, source of truth│                            ▲               │
-   └──────────────┬──────────────┘                            │               │
-                  │ bun run build:index  (embeddings host)    │               │
-                  ├──────────────────────────────────────────▶│               │
-                  │ bun run build:coverage (Security Detections MCP)          │
-                  └──────────────────────────────────────────▶│               │
-                                                                              │
-   eval/cases.ts + baseline.json ◀── bun run eval                             │
-   "no playbook fit" / review --stale ◀───────────────────────────────────────┘
+   analyst, mid-incident
+          │  evidence, a hunch, a decision
+          ▼
+ ┌──────────────────────┐   stdio    ┌───────────────────────────────────┐
+ │ MCP client           │◀──────────▶│ ir-navigator server               │
+ │ (Claude Code, …)     │            │ src/server.ts wires src/tools.ts  │
+ └──────────────────────┘            └───┬──────────┬──────────┬─────────┘
+                                         │ reads    │ reads    │ appends
+                                         ▼          ▼          ▼
+                               criteria/*.yaml   index/        provenance.jsonl
+                               9 playbooks,      vectors.json  one line per call:
+                               served status:    coverage.json deliveries, refusals,
+                               active only                     ir_log decisions
+                                                                   │
+   ir_classify  → ≥2 readings with discriminators                  │
+   ir_hunt      → brief: stages, hunts, gaps, competing readings   │
+   ir_criteria  → one stage with its neighbours                    │
+   ir_search    → criteria ranked against evidence                 │
+   ir_actions   → containment blocks, tier-tagged; every block     │
+                  that is not read-only is proposal_only           │
+   ir_propose   → a draft in criteria/_inbox/ (the harvest, below) │
+   ir_log       → the decision, on the record ─────────────────────┤
+                                                                   │
+            a logged decision that found no reading ◀──────────────┘
+            is where the harvest loop below starts
 ```
 
-- **Corpus** (`criteria/`): 9 playbooks, 434 criteria, 43 served scenarios
-  and 11 in draft, 56 IR steps, 187 platform actions, all hand-editable YAML.
-  392 criteria were forked from the author's published playbooks on
-  2026-10-10; 42 have since been distilled from reports, cases and runbooks,
-  each naming its source. Read tools serve `status: active` only.
+### Harvest: cases and reporting in, playbooks out
+
+```
+   a case the serving loop could not read · own runbooks and notes · public CTI
+                                    │
+              ┌─────────────────────┴─────────────────────┐
+              │ one finding at a time                     │ a whole playbook
+              ▼                                           ▼
+   ir_propose (MCP client)                   docs/<playbook>-scope.md
+              │                                gap signals, boundary, stages,
+              ▼                                scenarios with discriminators
+   criteria/_inbox/*.yaml                                 │
+   drafts; nothing serves them                            ▼
+              │                              criteria/<playbook>.yaml
+              ▼                                scenarios and criteria written
+ ┌─────────────────────────────────────────┐   with status draft, flipped to
+ │ bun run review [--inbox <dir>]          │   active by hand
+ │   list: every field, the sha256         │              │
+ │ --promote <f> --sha256  append, active  │              │
+ │ --reject  <f> --sha256  record, delete  │              │
+ └───────────────────┬─────────────────────┘              │
+                     │ appended, status active            │
+                     ▼                                    ▼
+              criteria/<playbook>.yaml, source of truth ◀─┘
+                     │
+                     ├──▶ bun run build:index (embeddings host) ──▶ index/vectors.json
+                     ├──▶ bun run build:coverage (Security Detections MCP) ──▶ index/coverage.json
+                     ▼
+              eval/cases.ts + eval/baseline.json ◀── bun run eval (the ratchet)
+                     │
+                     ▼
+              served by the loop above; finished when a real case runs
+              through it and the logged decision cites the criteria
+
+   review --stale ◀── provenance.jsonl: never surfaced; surfaced 3+ times and
+                      never cited; mostly not evaluable; never met when evaluable
+```
+
+- **Corpus** (`criteria/`): 9 playbooks, 451 criteria, 44 served scenarios
+  and 11 in draft, 56 IR steps, 187 platform actions as of 2026-12-27, all
+  hand-editable YAML. 392 criteria were forked from the author's published
+  playbooks on 2026-10-10; 59 have since been distilled from reports, cases
+  and runbooks, each naming its source. Read tools serve `status: active` only.
 - **Index** (`index/vectors.json`): committed embeddings, hash-guarded against
   the corpus. Ranking is hybrid: exact-term with negation ("nothing is
   encrypted" does not match the encryption scenario) plus semantic similarity
@@ -106,10 +147,11 @@ own case material, with public CTI confirming the gap. The scope docs in
 
 ### What ATT&CK does here
 
-Every criterion carries `attack` technique ids, except the nine
-edge-exploitation criteria and two supply-chain criteria, which have none
-yet. Scenarios have the same field, but only the eleven draft BEC and
-device-code scenarios fill it. The ids are used for two things: they travel
+Every forked criterion carries `attack` technique ids. Of the 59 distilled
+ones, 30 have none yet: all 17 edge-exploitation criteria, 11 supply-chain and
+2 kubernetes-compromise. Scenarios have the same field, but only the six
+kubernetes-compromise scenarios and ten of the eleven BEC and device-code
+drafts fill it. The ids are used for two things: they travel
 with every result, and they join the corpus to the coverage snapshot, so a
 brief can say which techniques in a stage have public detection rules and
 which do not.
@@ -218,10 +260,11 @@ In short:
 draft`). The inbox is local state: it is untracked, so do not commit it.
 
 ```bash
-bun run review                       # list every draft, every field it would serve
+bun run review [--inbox <dir>]       # list every draft, every field it would serve, its sha256
 bun run review --promote <file> --sha256 <hex>   # the hex the listing printed for it: validate,
                                      # append to the playbook, delete the draft
-bun run review --reject <file> [--inbox <dir>]  # delete the draft, record it in the inbox's rejected.jsonl
+bun run review --reject <file> --sha256 <hex> [--inbox <dir>]   # same digest: record it in the
+                                     # inbox's rejected.jsonl, delete the draft
 bun run review --stale               # never surfaced; surfaced 3+ times and never cited;
                                      # mostly not_evaluable; never met when evaluable
 ```
@@ -230,13 +273,14 @@ bun run review --stale               # never surfaced; surfaced 3+ times and nev
 changes ranking: folding outcome history into ranking would favour the common
 reading over the rare one (SPEC invariant 1).
 
-Approval names bytes, not a path. The listing prints a `sha256` for each
-draft, and `--promote` takes the whole digest and refuses if the file no
-longer hashes to it, so a draft rewritten after the listing cannot be
-promoted on your approval of the old one. The whole digest, not a prefix: the
-client that wrote the listed draft can also write the swap, and two drafts
-sharing a short prefix are cheap to find. Edit a draft freely before promoting
-it, then list again for its new digest.
+A decision names bytes, not a path. The listing prints a `sha256` for each
+draft, and `--promote` and `--reject` both take the whole digest and refuse if
+the file no longer hashes to it, so a draft rewritten after the listing cannot
+be promoted on your approval of the old one, nor recorded as rejected under a
+title you never turned down. The whole digest, not a prefix: the client that
+wrote the listed draft can also write the swap, and two drafts sharing a short
+prefix are cheap to find. Edit a draft freely before deciding on it, then list
+again for its new digest.
 `--promote` also refuses anything that would not
 be served exactly as listed: wrong field types, a malformed or clashing id, a
 non-integer `stage_ord`, a platform the playbook does not list, no stage
@@ -273,7 +317,7 @@ IRNAV_EMBED_URL=… bun run eval --semantic      # hybrid arm, needs the embeddi
 bun run eval [--semantic] --write-baseline     # accept the current scores
 ```
 
-`eval/cases.ts` holds 46 labelled evidence → expected scenario cases, written in
+`eval/cases.ts` holds 52 labelled evidence → expected scenario cases, written in
 an analyst's words rather than copied from the indicators. Some also name a
 confusable reading the evidence must not put first. The run reports top-1,
 recall@2 (whether invariant 1's two readings include the right one), recall@8
@@ -328,13 +372,10 @@ test/                bun:test suites, fixtures in test/fixtures.ts
 docs/
   distilling-playbooks.md        the method: from incident or report to served playbook
   edge-exploitation-scope.md     worked example, promoted 2026-10-31
-  kubernetes-compromise-scope.md worked example, scoped and drafted 2026-11-07
+  kubernetes-compromise-scope.md worked example, promoted 2026-11-07
   targeted-intrusion-scope.md    worked example, scoped and not yet drafted
   SPEC.md                        design, as-built deltas, review-gate contract
   redaction.md                   what provenance redaction catches and misses
-  PRODUCT-DISCOVERY-CHECKPOINT.md, superpowers/specs/
-                                 discovery record for a broader case-management
-                                 product; nothing in this repo implements it
 ```
 
 ### Criterion schema

@@ -44,6 +44,27 @@ test("the gate can fail: blanking the indicators regresses the exact arm", async
   expect(found.some((r) => r.startsWith("recall_at_2 fell"))).toBe(true);
 });
 
+test("the flag check can fail: dropping authored phrases leaves a ruled-out reading unflagged", async () => {
+  const corpus = await loadCorpus(join(root, "criteria"));
+  const dir = mkdtempSync(join(tmpdir(), "irnav-eval-test-"));
+  tmpDirs.push(dir);
+  const ctx: Ctx = {
+    corpus: { ...corpus, scenarios: corpus.scenarios.map((s) => ({ ...s, contradicted_by: [] })) },
+    index: await loadIndex(join(root, "index", "vectors.json"), corpus),
+    embed: async () => null,
+    inboxDir: join(dir, "inbox"),
+    provenanceLog: join(dir, "provenance.jsonl"),
+    coverage: null,
+  };
+  const report = await runEval(CASES, ctx, "exact");
+  expect(report.flag_misses).toContain(
+    "edge-advisory-then-rogue-admin: edge-exploitation-response/scenario-1",
+  );
+  expect(regressions(report, await readBaseline()).some((r) => r.includes("contradicted_by"))).toBe(
+    true,
+  );
+});
+
 test("every case names served scenarios, and ids are unique", async () => {
   const corpus = await loadCorpus(join(root, "criteria"));
   expect(() => assertCases(CASES, corpus)).not.toThrow();
@@ -51,6 +72,15 @@ test("every case names served scenarios, and ids are unique", async () => {
   expect(() => assertCases(typo, corpus)).toThrow(/not a served scenario/);
   const dup = [CASES[0], CASES[0]].filter((c) => c !== undefined);
   expect(() => assertCases(dup, corpus)).toThrow(/duplicate eval case id/);
+  const flagTypo = [
+    {
+      id: "y",
+      evidence: "e",
+      expected: "ransomware-response/scenario-1",
+      must_flag: ["ransomware-response/scenario-99"],
+    },
+  ];
+  expect(() => assertCases(flagTypo, corpus)).toThrow(/not a served scenario/);
 });
 
 test("regressions names each kind of slip", () => {
@@ -72,6 +102,7 @@ test("regressions names each kind of slip", () => {
     mrr: 0.75,
     passing_at_2: ["a"],
     precision_violations: ["a"],
+    flag_misses: ["b: ransomware-response/scenario-3"],
     misses: [],
   };
   expect(regressions(now, { exact: base })).toEqual([
@@ -80,6 +111,7 @@ test("regressions names each kind of slip", () => {
     "mrr fell 1 → 0.75",
     "case b no longer in the top 2",
     "case a now puts a confusable reading first",
+    "case b: ransomware-response/scenario-3 no longer carries a contradicted_by flag",
   ]);
   expect(regressions(now, {})).toEqual(["no exact baseline — run 'bun run eval --write-baseline'"]);
 });
@@ -103,6 +135,7 @@ test("deleting a hard case is a regression, though every score rises", () => {
     top1: 1,
     recall_at_2: 1,
     mrr: 1,
+    flag_misses: [],
     misses: [],
   };
   expect(regressions(now, { exact: base })).toEqual(["case hard was removed"]);

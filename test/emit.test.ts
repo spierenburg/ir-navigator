@@ -20,6 +20,7 @@ const PB: PlaybookFile = {
       discriminator: "Speed beats precision. Exception: single host.",
       attack: [],
       window: "14d back from the first indicator",
+      contradicted_by: ["admin account", "ransom note"],
     },
   ],
   criteria: [
@@ -85,6 +86,14 @@ test("emitYaml writes block style that round-trips with lifecycle and line break
   expect(back.criteria[0]?.attack).toEqual(["T1219"]);
   expect(back.scenarios[0]?.discriminator).toContain("Exception:");
   expect(back.scenarios[0]?.window).toBe("14d back from the first indicator");
+  expect(back.scenarios[0]?.contradicted_by).toEqual(["admin account", "ransom note"]);
   expect(back.actions[0]?.body).toContain('"Full"');
   expect(back.steps[0]?.critical).toBe(true);
+});
+
+test("a scenario with no authored contradictions emits no contradicted_by key", () => {
+  const first = PB.scenarios[0];
+  if (first === undefined) throw new Error("fixture has no scenario");
+  const yaml = emitYaml({ ...PB, scenarios: [{ ...first, contradicted_by: [] }] });
+  expect(yaml).not.toContain("contradicted_by");
 });

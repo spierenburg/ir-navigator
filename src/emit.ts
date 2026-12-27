@@ -98,6 +98,10 @@ export function emitYaml(pb: PlaybookFile): string {
       strList("attack", s.attack, "    "),
       field("window", s.window, "    "),
     );
+    // Only when authored: an empty list on every scenario would rewrite every file on the next
+    // promotion. The loader reads an absent key as [].
+    if (s.contradicted_by.length > 0)
+      out.push(strList("contradicted_by", s.contradicted_by, "    "));
   }
 
   out.push(pb.criteria.length === 0 ? "criteria: []" : "criteria:");
